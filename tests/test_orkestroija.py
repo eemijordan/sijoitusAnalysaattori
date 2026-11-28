@@ -11,7 +11,7 @@ from core.ajolukko import RunLockedError, run_lock
 def test_aja_normaali_paasta_paahan(tmp_path, monkeypatch):
     polku = tmp_path / "testi.db"
 
-    # Data-valmiustarkistus (vaihe 2h) korvataan aina valmiiksi tassa
+    # Data-valmiustarkistus korvataan aina valmiiksi tassa
     # tiedostossa - testit eivat saa riippua siita mika kellonaika on New
     # Yorkissa kun ne sattuvat ajettavaksi.
     monkeypatch.setattr(orkestroija, "_data_ready_now", lambda: (True, ""))
@@ -91,7 +91,7 @@ def test_aja_normaali_paasta_paahan(tmp_path, monkeypatch):
     assert "RR_THRESHOLD" in json.loads(ajon_rivi["settings_json"])
 
 
-# --- koko ketju: myydyn symbolin seuranta ja jaahyn ohitus (vaihe 3e) ---
+# --- koko ketju: myydyn symbolin seuranta ja jaahyn ohitus ---
 
 
 def _valmistele_seurantaketju(tmp_path, monkeypatch, ema_fast, ema_cross_date):
@@ -260,7 +260,7 @@ def test_git_komennon_epaonnistuessa_get_git_commit_palauttaa_none(monkeypatch):
     assert orkestroija._get_git_commit() is None
 
 
-# --- data-valmiustarkistus ennen ajoa (vaihe 2h) ---
+# --- data-valmiustarkistus ennen ajoa ---
 
 
 def _rivimaara(polku, taulu):
@@ -316,7 +316,7 @@ def test_data_ei_valmis_yhtaan_agenttia_ei_kutsuta(tmp_path, monkeypatch):
     assert kutsut == []
 
 
-# --- ajolukko (vaihe 6a) ---
+# --- ajolukko ---
 
 
 def test_lukko_varattu_ei_siivoa_kaynnissa_olevaa_ajoa(tmp_path, monkeypatch):

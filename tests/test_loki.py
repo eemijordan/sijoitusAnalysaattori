@@ -1,4 +1,4 @@
-"""Testit core/loki.py:n API-avainten peittämiselle (vaihe 6b)."""
+"""Testit core/loki.py:n API-avainten peittämiselle."""
 
 from core import loki
 

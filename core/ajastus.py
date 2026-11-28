@@ -1,9 +1,9 @@
-"""Ajastetun ajon päätös: ajetaanko nyt, ja mitkä ajotyypit (vaihe 6a).
+"""Ajastetun ajon päätös: ajetaanko nyt, ja mitkä ajotyypit.
 
-Windowsin Tehtävien ajoitus käynnistää tämän ti-la klo 10 Suomen aikaa
-(vaihe 6b), jos kone ei ollut silloin päällä, heti kun kone seuraavan
-kerran avataan, ja 2 minuuttia kirjautumisen jälkeen (vaihe 6c). Tämä
-moduuli päättää, onko ajo vielä ajankohtainen:
+Windowsin Tehtävien ajoitus käynnistää tämän ti-la klo 10 Suomen aikaa,
+jos kone ei ollut silloin päällä, heti kun kone seuraavan kerran avataan,
+ja 2 minuuttia kirjautumisen jälkeen. Tämä moduuli päättää, onko ajo vielä
+ajankohtainen:
 
 - vain ajopäivinä (tarkistus ti-la, normaaliajo ti ja pe)
 - ei ennen klo 10:tä: aiemman päivän väliin jäänyt ajo ei siirry seuraavalle

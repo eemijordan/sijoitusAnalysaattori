@@ -135,7 +135,7 @@ def test_sarake_ilman_tyhjia_pysyy_numeerisena():
     assert list(tulos["luku"]) == [1, 2, 10]
 
 
-# --- Vaihe 5d: salkun tuotto ---
+# --- salkun tuotto ---
 
 _SARAKKEET = ["pvm", "salkku_pct", "vertailu_pct", "ero_pct"]
 
@@ -300,7 +300,7 @@ def test_puuttuva_vertailukurssi_ei_tuota_tyhjaa_pistetta():
     assert all(rivi["tuotto"] is not None for rivi in tuottorivit)
 
 
-# --- Vaihe 6a: vanhentumisvaroitus ---
+# --- vanhentumisvaroitus ---
 
 
 def test_tarkistus_vanhentunut_ei_yhtaan_tarkistusta():
@@ -326,7 +326,7 @@ def test_tarkistus_vanhentunut_sama_paiva_ei_varoitusta():
     assert _tarkistus_vanhentunut("2026-10-06T10:00:05", date(2026, 10, 6)) is None
 
 
-# --- Vaihe 5e: tapahtumaloki ja "Parhaat pisteet nyt" ---
+# --- tapahtumaloki ja "Parhaat pisteet nyt" ---
 
 
 @pytest.mark.parametrize(

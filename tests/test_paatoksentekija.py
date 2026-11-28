@@ -208,7 +208,7 @@ def test_symboli_ei_jaahylla_menee_lapi_normaalisti():
     assert (decision, rationale) == (decision_ilman, rationale_ilman)
 
 
-# --- decide_buy(): jaahyn ohitus kun nousutrendi alkaa uudelleen (vaihe 3e) ---
+# --- decide_buy(): jaahyn ohitus kun nousutrendi alkaa uudelleen ---
 #
 # Symboli myyty 2026-09-05 (10 paivaa ennen "tanaan" 2026-09-15), jaahy
 # 2026-10-05 asti.
@@ -386,19 +386,10 @@ def test_kovat_rajat_tarkistetaan_ennen_ostorajaa():
 
 # --- decide_hold_or_sell(): puhdas logiikka, ei tietokantaa eika verkkoa ---
 #
-# Vaihe 3d poisti tavoitehinta- ja pisterajaehdot kokonaan (ks. CLAUDE.md):
-# kiinteä tuottotavoite katkaisisi nousun kesken, ja ostohetken laatupisteet
-# (risk_reward_score) rankaisevat juuri vahvaa nousua. Vanhat testit korvautuvat
-# nain:
-# - test_hinta_tavoitteessa_tai_yli_myy, test_stop_puuttuu_tavoite_osuu_myy
-#   -> test_regressio_tavoitehinta_ei_enaa_aiheuta_myyntia (kohta 17)
-# - test_pisteet_alle_exit_kynnyksen_myy
-#   -> test_regressio_matalat_pisteet_eivat_enaa_aiheuta_myyntia (kohta 18)
-# - test_pisteet_hystereesikaistalla_pitaa, test_pisteet_yli_rr_kynnyksen_pitaa
-#   -> hystereesi RR_THRESHOLD:n ja EXIT_SCORE_THRESHOLD:n valilla ei ole enaa
-#      olemassa (EXIT_SCORE_THRESHOLD poistettu), joten kaista-kasite ei kuvaa
-#      mitaan tilannetta talla saannolla - ks. sen sijaan
-#      test_trendi_jatkuu_ema_fast_yli_pitaa (kohta 13) ja kohdat 17-18.
+# Myynti tapahtuu vain stopista tai trendin paattymisesta: kiinteä
+# tuottotavoite katkaisisi nousun kesken, ja ostohetken laatupisteet
+# (risk_reward_score) rankaisevat juuri vahvaa nousua. Kohdat 17-18
+# vartioivat, ettei tavoitehinta tai matalat pisteet aiheuta myyntia.
 
 
 def test_hinta_stopin_alla_myy():
@@ -935,7 +926,7 @@ def test_aja_tarkistus_positio_ilman_pisteytysta_pidetaan(tmp_path):
         target_price=130.0,
         db_path=polku,
     )
-    # ei pisteytysta talle ajolle (esim. vaiheen 2f verkkovirhe)
+    # ei pisteytysta talle ajolle (esim. verkkovirhe)
 
     tulos = paatoksentekija.run("ajo1", "tarkistus", db_path=polku)
 
@@ -968,7 +959,7 @@ def test_aja_jokaisesta_pisteytyksesta_syntyy_tasan_yksi_paatos(tmp_path):
     assert {d["symbol"] for d in decisions} == set(symbolit)
 
 
-# --- vaihe 2g: stop_loss/target_price kulkevat pisteytykselta positioon ---
+# --- stop_loss/target_price kulkevat pisteytykselta positioon ---
 
 
 def test_aja_positio_saa_pisteytyksen_stopin_ja_tavoitehinnan(tmp_path):
@@ -1021,7 +1012,7 @@ def test_aja_positio_avataan_vaikka_stop_ja_tavoite_puuttuvat(tmp_path):
 
 
 def test_regressio_huono_rr_ratio_ei_esta_ostoa(tmp_path):
-    # TARKEIN TESTI: rr_ratio on mittari, ei saanto (ks. CLAUDE.md). Se ei saa
+    # TARKEIN TESTI: rr_ratio on mittari, ei saanto. Se ei saa
     # vaikuttaa ostopaatokseen riippumatta siita kuinka huono se on - vain
     # risk_reward_score (laatupisteytys) ja RR_THRESHOLD ratkaisevat.
     # rr_ratio otetaan kayttoon paatoksenteossa vasta jos suljetut positiot

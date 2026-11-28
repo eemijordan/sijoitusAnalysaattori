@@ -1,4 +1,4 @@
-# Ajastettu ajo (vaiheet 6b ja 6c). Windowsin Tehtavien ajoitus kaynnistaa
+# Ajastettu ajo. Windowsin Tehtavien ajoitus kaynnistaa
 # taman ti-la klo 10, myohastyneena kun kone avataan, ja 2 minuuttia
 # kirjautumisen jalkeen. Paatoksen siita, ajetaanko mitaan, tekee
 # core/ajastus.py - tama skripti vain nayttaa ikkunan ja kirjoittaa lokin.

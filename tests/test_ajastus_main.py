@@ -1,4 +1,4 @@
-"""Testit core/ajastus.py:n main()-funktiolle (vaihe 6a).
+"""Testit core/ajastus.py:n main()-funktiolle.
 
 Kello, tietokanta, git ja orkestroija korvataan - mitaan ei oikeasti ajeta.
 """

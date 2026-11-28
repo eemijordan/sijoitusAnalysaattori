@@ -1,7 +1,6 @@
 # scripts/
 
-Käsin ajettavat päiväkomennot ja ajastetun ajon skriptit (ks. CLAUDE.md, "Ajot:
-käsin tai ajastettuna").
+Käsin ajettavat päiväkomennot ja ajastetun ajon skriptit.
 
 ## aja.ps1
 
@@ -22,7 +21,7 @@ terminaali-ikkuna on auki — kun ikkuna suljetaan (tai painetaan Ctrl+C),
 palvelin sammuu eikä koneelle jää mitään taustalle pyörimään. Tämä on
 tarkoituksellista: koneella ei pyöri mitään huomaamatta.
 
-## Ajastus (vaiheet 6b ja 6c)
+## Ajastus
 
 ```
 scripts\ajastus_asenna.cmd  -> asentaa (tai paivittaa) ajastetun ajon
@@ -32,19 +31,19 @@ scripts\ajastus_poista.cmd  -> poistaa sen; ajot tehdaan taas vain kasin
 Asennus rekisteröi Windowsin Tehtävien ajoitukseen tehtävän
 `Sijoitusanalysaattori`, joka käynnistää `ajastettu.ps1`:n. Skripti ei päätä
 mitään itse: se ajaa `python -m core.ajastus`, joka päättää säännöt (ks.
-CLAUDE.md, "Ajolukko ja ajastetun ajon säännöt"), näyttää tulosteen ikkunassa,
+"Käyttäjän säännöt" alla), näyttää tulosteen ikkunassa,
 ja kirjoittaa sen `data\ajoloki.txt`:hen. Ctrl+C ei katkaise ajoa vahingossa
 (se on kopioinnin pikanäppäin); ajon voi pysäyttää sulkemalla ikkunan.
 
-**Ikkuna (vaihe 6c):** jos ajo tehtiin tai jokin epäonnistui (paluukoodi ≠ 0),
-ikkuna jää auki Enteriin asti kuten ennenkin. Jos ajettavaa ei ollut, ikkuna
+**Ikkuna:** jos ajo tehtiin tai jokin epäonnistui (paluukoodi ≠ 0),
+ikkuna jää auki Enteriin asti. Jos ajettavaa ei ollut, ikkuna
 näyttää syyn ja sulkeutuu itse 15 sekunnin kuluttua — muuten jokainen
 kirjautuminen jättäisi ruudulle suljettavan ikkunan. Skripti tunnistaa ajon
 `core/ajastus.py`:n rivistä `Ajetaan: ...`; `tests/test_skriptit.py` vartioi,
 että Python ja skripti käyttävät samaa tunnistetta. Ohituksen paluukoodi on
 edelleen 0, joten Tehtävien ajoitus ei näytä ohituspäiviä virheinä.
 
-**Kirjautumiskäynnistin (vaihe 6c).** Torstaina 22.10.2026 ajo jäi tekemättä:
+**Kirjautumiskäynnistin.** Torstaina 22.10.2026 ajo jäi tekemättä:
 `NumberOfMissedRuns` oli 1, eikä ajolokissa ollut edes ohitusviestiä. Kone ei
 ollut päällä klo 10, ja kun se avattiin, Windows yritti `StartWhenAvailable`-
 ajoa jo ennen kirjautumista. Tehtävä on `Interactive` (ikkunan takia), joten

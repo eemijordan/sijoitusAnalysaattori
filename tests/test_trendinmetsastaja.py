@@ -633,8 +633,7 @@ def test_viiteostohinta_ei_tule_sisapiirilahteesta():
     # Tarkoituksellinen rajaus: _pisteyta_sisapiirirvi():lla ei ole
     # ylaikarajaa (vain ika-perusteiset pisteet), joten sen hinta voi olla
     # mielivaltaisen vanha - huono vertailukohta MAX_PRICE_DRIFTille. Ala
-    # "korjaa" tata lisaamatta samalla hinnan ikaa ja skaalattua toleranssia
-    # (ks. CLAUDE.md, Agentti 1).
+    # "korjaa" tata lisaamatta samalla hinnan ikaa ja skaalattua toleranssia.
     rivi = [_sisapiirirvi("AAPL", hinta=200.0)]
 
     ehdokkaat = trendinmetsastaja.build_candidates([], [], rivi, [], [], US_SYMBOLIT)
@@ -944,7 +943,7 @@ def test_aja_tarkistus_ei_kutsu_hakufunktioita(tmp_path, monkeypatch):
     assert rivit[0]["advanced"] == 1
 
 
-# --- myytyjen seuranta normaaliajossa (vaihe 3e) ---
+# --- myytyjen seuranta normaaliajossa ---
 
 
 def _lisaa_positio(polku, symboli, status="suljettu", myyty_paivia_sitten=None):

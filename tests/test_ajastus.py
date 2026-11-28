@@ -1,4 +1,4 @@
-"""Testit core/ajastus.py:n puhtaalle paatoslogiikalle (vaihe 6a)."""
+"""Testit core/ajastus.py:n puhtaalle paatoslogiikalle."""
 
 import subprocess
 from datetime import date, datetime

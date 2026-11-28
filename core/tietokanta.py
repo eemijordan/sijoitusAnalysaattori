@@ -11,9 +11,8 @@ from core.loki import mask_secrets
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 DEFAULT_DB_PATH = DATA_DIR / "sijoitusanalysaattori.db"
-# Kirjoita-kerran-arkisto (ks. CLAUDE.md). Sama polku jota
-# agents/trendinmetsastaja.py kayttaa raakavastauksille - yksi totuuden
-# lahde, jotta molemmat kirjoittavat samaan <run_id>-kansioon.
+# Kirjoita-kerran-arkisto, jota ei koskaan siivota. Agentti 1 kayttaa samaa
+# polkua raakavastauksille, jotta molemmat kirjoittavat samaan <run_id>-kansioon.
 ARKISTO_DIR = DATA_DIR / "arkisto"
 
 SCHEMA = """
@@ -148,11 +147,7 @@ def _schema_columns() -> dict[str, list[sqlite3.Row]]:
     """Palauttaa skeeman taulut ja sarakkeet suoraan SQLiteltä luettuna.
 
     SCHEMA ajetaan muistinvaraiseen kantaan ja tulos luetaan PRAGMA:lla,
-    jotta jäsentäminen ei ole kiinni merkkijonon muotoilusta (sisennys,
-    rivinvaihdot, monirivinen CHECK-ehto) niin kuin regexillä olisi.
-    PRAGMA table_info antaa jokaisesta sarakkeesta nimen, tyypin,
-    notnull-lipun, oletusarvon ja pk-lipun - juuri sen mitä migraatio
-    tarvitsee.
+    jotta jäsentäminen ei ole kiinni merkkijonon muotoilusta kuten regexillä.
     """
     temp = sqlite3.connect(":memory:")
     temp.row_factory = sqlite3.Row
@@ -175,18 +170,15 @@ def _schema_columns() -> dict[str, list[sqlite3.Row]]:
 def _migrate_missing_columns(connection) -> list[str]:
     """Lisää kantaan sarakkeet jotka ovat skeemassa mutta puuttuvat taulusta.
 
-    Vertaa _schema_columns():n (SQLiten oma jäsennys) tulosta elävän kannan
-    PRAGMA table_info:iin taulu kerrallaan ja lisää puuttuvat ALTER TABLE
-    ... ADD COLUMN:lla. Palauttaa lisättyjen sarakkeiden nimet muodossa
-    "taulu.sarake" - tyhjä lista jos kanta oli jo ajan tasalla. Ei koskaan
-    poista mitään: elävässä kannassa olevaa ylimääräistä saraketta ei
-    kosketa, eikä puuttuvaa taulua luoda tässä (sen hoitaa executescript).
+    Palauttaa lisättyjen sarakkeiden nimet muodossa "taulu.sarake". Ei
+    koskaan poista mitään. CREATE TABLE IF NOT EXISTS ei lisää saraketta
+    olemassa olevaan tauluun, joten ilman tätä tuotantokanta erkanisi
+    skeemasta hiljaa - testit luovat aina tyhjän kannan eivätkä näkisi eroa.
 
-    SQLite ei osaa lisätä NOT NULL- tai PRIMARY KEY -saraketta ilman
-    oletusarvoa olemassa olevaan tauluun. Tällaista saraketta ei ohiteta
-    hiljaa - se palauttaisi täsmälleen sen ongelman jota tämä funktio
-    korjaa - vaan nostetaan RuntimeError joka kertoo mitä tehdä (ks.
-    CLAUDE.md: uudet sarakkeet nullable tai oletusarvolla).
+    NOT NULL ilman oletusarvoa tai PRIMARY KEY -sarake nostaa RuntimeErrorin,
+    koska SQLite ei osaa lisätä sellaista. PRAGMA ei näe CHECK- eikä
+    UNIQUE-ehtoja: sellainen sarake lisättäisiin ilman ehtoa, joten ne
+    vaativat käsin kirjoitetun migraation.
     """
     added: list[str] = []
     for table, schema_columns in _schema_columns().items():
@@ -221,10 +213,8 @@ def _migrate_missing_columns(connection) -> list[str]:
 def init_database(db_path=DEFAULT_DB_PATH) -> list[str]:
     """Luo skeeman jos puuttuu, migratoi puuttuvat sarakkeet ja alustaa portfolio-rivin.
 
-    Turvallinen ajaa useaan kertaan samaan kantaan. Palauttaa lisättyjen
-    sarakkeiden listan (ks. _migrate_missing_columns) - tyhjä jos kanta oli
-    jo ajan tasalla. core/tietokanta.py ei itse lokita mitään, joten
-    kutsuja (core/orkestroija.py) lokittaa tämän jos lista ei ole tyhjä.
+    Turvallinen ajaa useaan kertaan. Palauttaa lisättyjen sarakkeiden listan;
+    tämä moduuli ei lokita, joten kutsuja lokittaa sen.
     """
     connection = open_connection(db_path)
     try:
@@ -326,14 +316,9 @@ def get_cooldown_symbols(
     """Palauttaa symbolit joiden uudelleenoston jaahy on yha voimassa.
 
     Avaimena symboli, arvona ``{"until": jaahyn paattymispaiva, "sold_on":
-    myyntipaiva}`` ISO-muodossa (vaihe 3e). Myyntipaiva palautetaan suoraan
-    eika sita johdeta paattymispaivasta vahentamalla cooldown_days: se
-    sitoisi kaksi asiaa toisiinsa ilman syyta ja rikkoutuisi hiljaa jos
-    jaahyn laskentaa joskus muutetaan. Perustuu suljettujen positioiden
-    symbolikohtaiseen viimeisimpaan sell_date:en - jos sama symboli on
-    suljettu useaan kertaan, vain viimeisin myyntipaiva ratkaisee. today
-    annetaan parametrina eika lueta kellosta, jotta funktio on
-    testattavissa ilman ajan jaadyttamista.
+    myyntipaiva}`` ISO-muodossa. Myyntipaivaa ei johdeta paattymispaivasta,
+    jottei se rikkoudu hiljaa jos jaahyn laskentaa muutetaan. Vain symbolin
+    viimeisin sell_date ratkaisee.
     """
     connection = open_connection(db_path)
     try:
@@ -423,9 +408,8 @@ def get_candidates(
         connection.close()
 
 
-# stop_source-sarakkeella ei ole CHECK-ehtoa (ks. CLAUDE.md: vaiheen D2
-# migraatio ei nae CHECK-ehtoja, joten se lisaisi sarakkeen tuotantokantaan
-# ilman ehtoa ja skeema erkanisi hiljaa) - arvot validoidaan siis tassa.
+# stop_source-sarakkeella ei ole CHECK-ehtoa, koska _migrate_missing_columns()
+# lisaisi sarakkeen tuotantokantaan ilman ehtoa - arvot validoidaan siis tassa.
 _VALID_STOP_SOURCES = {"viikkopohja", "paivapohja", "katto"}
 
 
@@ -492,9 +476,7 @@ def insert_score(
 def get_latest_score_for_symbol(symbol: str, db_path=DEFAULT_DB_PATH) -> dict | None:
     """Palauttaa symbolin viimeisimman technical_scores-rivin (mika tahansa ajo).
 
-    Kaytetaan tilannekuvan positioarvostuksessa (Agentti 4) kun symbolilla ei
-    ole tuoretta pisteytysta talta ajolta - haetaan silloin viimeisin aiempi
-    hinta sen sijaan etta positio jaisi kokonaan arvostamatta.
+    Agentti 4:n varahinta, kun symbolilla ei ole tuoretta pisteytysta.
     """
     connection = open_connection(db_path)
     try:
@@ -625,12 +607,10 @@ def close_position(
 ) -> dict:
     """Sulkee symbolin aktiivisen position ja kasvattaa käteistä myyntitulolla.
 
-    Peilikuva open_position():lle, yksi yhteys ja yksi transaktio. Käteinen
-    kasvaa myyntitulolla (quantity * sell_price), ei alkuperäisellä panoksella
-    - voitto ja tappio syntyvät juuri tästä erotuksesta. Nostaa ValueErrorin
-    jos sell_price ei ole positiivinen tai symbolilla ei ole aktiivista
-    positiota. Palauttaa suljetun position rivin sanakirjana, jotta kutsuja
-    voi lokittaa toteutuneen tuloksen.
+    Yksi transaktio. Käteinen kasvaa myyntitulolla (quantity * sell_price),
+    ei panoksella - voitto ja tappio syntyvät tästä erotuksesta. Nostaa
+    ValueErrorin jos sell_price ei ole positiivinen tai aktiivista positiota
+    ei ole. Palauttaa suljetun position rivin sanakirjana.
     """
     if sell_price <= 0:
         raise ValueError(f"sell_price on oltava positiivinen, saatiin {sell_price}")
@@ -693,11 +673,7 @@ def close_position(
 
 
 def update_last_checked(symbol: str, db_path=DEFAULT_DB_PATH) -> None:
-    """Päivittää aktiivisen position last_checked-aikaleiman nykyhetkeen.
-
-    Käytetään kun positio pidetään - jokainen tarkistettu positio saa
-    aikaleiman riippumatta päätöksestä.
-    """
+    """Päivittää aktiivisen position last_checked-aikaleiman nykyhetkeen."""
     connection = open_connection(db_path)
     try:
         connection.execute(
@@ -713,10 +689,8 @@ def update_last_checked(symbol: str, db_path=DEFAULT_DB_PATH) -> None:
 def _write_run_metadata(run_id: str, db_path=DEFAULT_DB_PATH) -> None:
     """Kirjoittaa runs-rivin nykysisällön arkistoon (<run_id>/_ajo.json).
 
-    Ilman tätä arkistokansio jäisi orvoksi jos sen kanta joskus poistetaan -
-    ainoa jäljelle jäävä konteksti olisi silloin pelkkä kansion nimi. Rivi
-    luetaan takaisin kannasta (get_run) sen sijaan että sama sisältö
-    koottaisiin toiseen kertaan täällä - yksi totuuden lähde.
+    Ilman tätä arkistokansio jäisi orvoksi jos kanta poistetaan. Rivi
+    luetaan takaisin kannasta, jotta sisältö on aina sama kuin runs-taulussa.
     """
     row = get_run(run_id, db_path=db_path)
     archive_dir = ARKISTO_DIR / run_id
@@ -773,7 +747,7 @@ def finish_run(
 
     Päivittää myös arkiston metatiedoston (ks. _write_run_metadata).
     Virheteksti peitetään (mask_secrets) ennen tallennusta: se päätyy
-    _ajo.json:in kautta arkistoon, joka committataan GitHubiin (vaihe 6b).
+    _ajo.json:in kautta arkistoon, joka committataan julkiseen repoon.
     """
     connection = open_connection(db_path)
     try:
@@ -796,10 +770,9 @@ def finish_run(
 def mark_stale_runs_interrupted(db_path=DEFAULT_DB_PATH) -> int:
     """Merkitsee päättymättä jääneet ajot keskeytyneiksi. Palauttaa määrän.
 
-    Ajo jää tilaan 'kesken' jos prosessi katkeaa kesken kaiken (kone menee
-    nukkumaan, terminaali suljetaan, kaatuminen) - ilman tätä rivi jäisi
-    'kesken'-tilaan ikuisiksi ajoiksi. Kutsuja vastaa siitä että tämä
-    ajetaan ennen start_run():ia, ei sen jälkeen (ks. core/orkestroija.py).
+    Ajo jää tilaan 'kesken' jos prosessi katkeaa. Merkitsee kaikki
+    'kesken'-ajot, joten kutsujan on pidettävä ajolukkoa ja ajettava tämä
+    ennen start_run():ia.
     """
     now = datetime.now().isoformat(timespec="seconds")
     connection = open_connection(db_path)
@@ -822,9 +795,7 @@ def mark_stale_runs_interrupted(db_path=DEFAULT_DB_PATH) -> int:
 def get_recent_runs(limit: int = 20, db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa viimeisimmat ajot uusin ensin.
 
-    run_id on aikaleimapohjainen (ks. new_run_id()), joten se jarjestyy
-    aikajarjestykseen myos merkkijonovertailulla - ei tarvita erillista
-    aikaleimasaraketta jarjestykseen.
+    run_id on aikaleimapohjainen, joten merkkijonojarjestys riittaa.
     """
     connection = open_connection(db_path)
     try:
@@ -840,8 +811,7 @@ def get_completed_run_types(day: str, db_path=DEFAULT_DB_PATH) -> set[str]:
     """Palauttaa ajotyypit joilla on 'valmis'-ajo annettuna päivänä.
 
     day on muotoa YYYY-MM-DD paikallista aikaa, kuten start_run() kirjaa
-    started_at:n. Käyttää core/ajastus.py: sama ajotyyppi vain kerran
-    päivässä, myös käsin ajettu lasketaan (vaihe 6a).
+    started_at:n.
     """
     connection = open_connection(db_path)
     try:
@@ -876,16 +846,11 @@ def get_last_completed_run(run_type: str, db_path=DEFAULT_DB_PATH) -> dict | Non
 def get_latest_scores(
     days: int = 30, limit: int = 10, db_path=DEFAULT_DB_PATH
 ) -> list[dict]:
-    """Palauttaa symbolien viimeisimmät pisteytykset, parhaat ensin (vaihe 5e).
+    """Palauttaa symbolien viimeisimmät pisteytykset, parhaat ensin.
 
-    Yksi rivi per symboli: sen uusin technical_scores-rivi viimeisen `days`
-    vuorokauden ajalta. Järjestys pisteiden mukaan laskevasti, tasapisteissä
-    uudempi ensin, enintään `limit` riviä. Käytetään dashboard/nakyma.py:ssa.
-
-    Korvaa get_best_scores():n, joka näytti symbolin parhaan pisteen koko
-    ikkunalta. Vanha huippu näytti ostokelpoiselta, vaikka osake oli jo
-    myyty ja pisteet romahtaneet: 11.11.2026 taulukossa näkyivät NVDA 9,1 ja
-    GOOGL 9,2 13.10:ltä, vaikka nykyiset pisteet olivat 2,4 ja 1,4.
+    Yksi rivi per symboli: sen uusin rivi viimeisen `days` vuorokauden ajalta,
+    tasapisteissä uudempi ensin. Uusin eikä paras, koska vanha huippu näyttäisi
+    ostokelpoiselta vaikka pisteet olisivat jo romahtaneet.
     """
     cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     connection = open_connection(db_path)
@@ -914,19 +879,13 @@ def get_latest_scores(
 
 
 def get_transactions(db_path=DEFAULT_DB_PATH) -> list[dict]:
-    """Palauttaa kaikki osto- ja myyntitapahtumat, uusin ensin (vaihe 5e).
+    """Palauttaa kaikki osto- ja myyntitapahtumat, uusin ensin.
 
-    Jokaisesta positiosta syntyy ostorivi ja suljetusta lisäksi myyntirivi.
-    Avaimet: time, symbol, kind ("osto" tai "myynti"), price, quantity,
-    amount_usd, pnl_usd, pnl_pct ja rationale. amount_usd on ostossa panos ja
-    myynnissä myyntitulo quantity * sell_price, sama laskutapa kuin
-    close_position():ssa. Ostorivillä pnl_usd ja pnl_pct ovat None.
-
-    Perustelu luetaan decisions-taulusta saman ajon ja symbolin osta- tai
-    myy-päätöksestä. Päätöstä ei liitetä JOINilla: puuttuva päätösrivi antaa
-    perusteluksi None eikä pudota tapahtumaa pois. Saman sekunnin tapahtumat
-    järjestetään lajin (myynti ennen ostoa) ja symbolin mukaan, jotta
-    järjestys on toistettava.
+    Avaimet: time, symbol, kind ("osto"/"myynti"), price, quantity,
+    amount_usd (panos tai myyntitulo), pnl_usd, pnl_pct (ostossa None) ja
+    rationale. Perustelu haetaan alikyselyllä eikä JOINilla, jotta puuttuva
+    päätösrivi ei pudota tapahtumaa. Saman sekunnin tapahtumat järjestetään
+    lajin ja symbolin mukaan, jotta järjestys on toistettava.
     """
     connection = open_connection(db_path)
     try:
@@ -1041,11 +1000,9 @@ def insert_snapshot(
 ) -> int:
     """Lisää rivin portfolio_snapshots-tauluun ja palauttaa sen id:n.
 
-    benchmark_price on nullable tarkoituksella: jos vertailuhaku epaonnistui,
-    salkun arvo pitaa tallentaa silti - mittausta ei saa menettaa siksi ettei
-    vertailukohta vastannut. holdings_return_pct on nullable samasta syystä
-    kuin nolla avointa positiota: None, ei 0 - nolla nayttaisi tasaiselta
-    tuotolta, mika olisi valhe (ks. agents/raportoija.py).
+    benchmark_price on None jos vertailuhaku epaonnistui - salkun arvo
+    tallennetaan silti. holdings_return_pct on None kun positioita ei ole,
+    koska 0 nayttaisi valheellisesti tasaiselta tuotolta.
     """
     connection = open_connection(db_path)
     try:
@@ -1095,10 +1052,9 @@ def insert_skip(
 ) -> int:
     """Lisää rivin skipped_symbols-tauluun ja palauttaa sen id:n.
 
-    Kirjaa miksi symboli putosi kasittelysta ennen pisteytysta (ks.
-    agents/tekninen_analyytikko.py). stage ja reason ovat molemmat NOT NULL -
-    ohitus jota ei osata perustella on itsessaan vika. reason peitetään
-    (mask_secrets): verkkovirheen teksti voi sisältää API-avaimen URL:ssa.
+    Kirjaa miksi symboli putosi kasittelysta ennen pisteytysta - loki on
+    katoavaa, kanta ei. reason peitetään (mask_secrets): verkkovirheen teksti
+    voi sisältää API-avaimen URL:ssa.
     """
     connection = open_connection(db_path)
     try:

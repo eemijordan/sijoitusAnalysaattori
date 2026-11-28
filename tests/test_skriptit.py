@@ -1,4 +1,4 @@
-"""Vartijatestit ajastuksen skripteille (vaihe 6b).
+"""Vartijatestit ajastuksen skripteille.
 
 Käyttäjän ehdottomat vaatimukset (kone ei herää, ajo vain kirjautuneena,
 ikkuna näkyy aina) ovat tekstiä PowerShell-skripteissä - nämä testit
@@ -32,7 +32,7 @@ def test_asennus_ei_heratea_konetta_ja_vaatii_kirjautumisen():
 
 
 def test_asennus_ajaa_myos_kirjautumisen_jalkeen():
-    # Vaihe 6c: myohastynyt ajo ennen kirjautumista hylataan Windowsissa.
+    # Myohastynyt ajo ennen kirjautumista hylataan Windowsissa.
     teksti = _lue("ajastus_asenna.ps1")
 
     assert "-AtLogOn" in teksti

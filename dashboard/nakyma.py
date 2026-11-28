@@ -1,8 +1,8 @@
 """Streamlit-nakyma: ajonapit, salkun tuotto, ajon tulokset ja tapahtumat.
 
 Asettelu on neljassa osassa: ylarivi (Hallinta, Parhaat pisteet nyt,
-Omistukset), salkun tuotto SPY:hyn verrattuna (vaihe 5d), valitun ajon
-tulokset (Agentit 1-3) ja kuukauden osto- ja myyntitapahtumat (vaihe 5e).
+Omistukset), salkun tuotto SPY:hyn verrattuna, valitun ajon tulokset
+(Agentit 1-3) ja kuukauden osto- ja myyntitapahtumat.
 
 Nakyma on pelkka lukija - se kayttaa vain core/tietokanta.py:n get_*-funktioita.
 Ainoa kirjoittaja on aliprosessina ajettava core.orkestroija (ks. _aja_orkestroija).
@@ -20,9 +20,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-# core-paketti on repon juuressa, dashboard/-alikansiossa itsessaan ei -
-# Streamlit lisaa oletuksena vain skriptin oman kansion sys.pathiin, joten
-# repon juuri pitaa lisata kasin ennen core-importteja.
+# Streamlit lisaa sys.pathiin vain skriptin oman kansion, joten repon juuri
+# pitaa lisata kasin ennen core-importteja.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -39,11 +38,10 @@ from core.asetukset import (  # noqa: E402
 st.set_page_config(page_title="Sijoitusanalysaattori", layout="wide")
 st.title("Sijoitusanalysaattori")
 
-# Pisteytys on jatkuva 0,1 tarkkuudella (vaihe 2k) - ilman muotoilua 7,3
-# voisi nakya vaarin.
+# Pisteytys on 0,1 tarkkuudella - ilman muotoilua 7,3 voisi nakya vaarin.
 _RR_PISTEET_SARAKE = {"RR-pisteet": st.column_config.NumberColumn(format="%.1f")}
 
-# Tapahtumaloki muotoilee luvut tekstiksi (vaihe 5e, ks. _tapahtumataulukko),
+# Tapahtumaloki muotoilee luvut tekstiksi (ks. _tapahtumataulukko),
 # joten oikea tasaus annetaan erikseen - tekstisarake tasautuisi vasemmalle.
 _TAPAHTUMIEN_LUKUSARAKKEET = {
     sarake: st.column_config.TextColumn(alignment="right")
@@ -54,9 +52,8 @@ _TAPAHTUMIEN_LUKUSARAKKEET = {
 def _turvallinen_haku(funktio, *args, **kwargs):
     """Ajaa lukufunktion ja nappaa tietokantalukon siistiksi viestiksi.
 
-    Jos ajo on kesken ja nakyma lukee samaan aikaan, SQLite voi palauttaa
-    "database is locked". Sivun ei pida silloin kaatua, vaan ruudun pitaa
-    kertoa lyhyesti etta tietokanta on varattu.
+    Kesken olevan ajon aikana SQLite voi palauttaa "database is locked";
+    sivu ei saa silloin kaatua.
     """
     try:
         return funktio(*args, **kwargs), None
@@ -67,17 +64,9 @@ def _turvallinen_haku(funktio, *args, **kwargs):
 def _tyhjat_viivoiksi(df: pd.DataFrame) -> pd.DataFrame:
     """Korvaa tyhjät arvot ajatusviivalla näyttöä varten.
 
-    pandas näyttää tietokannan NULL-arvot muodossa None tai NaN, mikä on
-    Pythonin sisäistä sanastoa eikä kuulu käyttöliittymään. Palauttaa aina
-    kopion - alkuperäinen DataFrame ei muutu, jotta sama taulukko ei näytä
-    eri asiaa siitä riippuen missä järjestyksessä sitä käsitellään.
-
-    Käsittelee vain sarakkeet joissa on oikeasti tyhjiä arvoja: koskematon
-    sarake pysyy numeerisena ja lajittuu oikein (10 > 9), eikä pelkkä nolla,
-    tyhjä merkkijono tai False muutu viivaksi - ne ovat oikeita arvoja,
-    pd.isna() ei tunnista niitä tyhjiksi. Sarake jossa on jo yksikin tyhjä
-    arvo muuttuu joka tapauksessa sekamuotoiseksi heti kun NULL korvataan
-    viivalla, joten lajittelun kannalta ei ole mitään menetettävää.
+    Palauttaa kopion. Käsittelee vain sarakkeet joissa on tyhjiä arvoja,
+    jotta koskematon sarake pysyy numeerisena ja lajittuu oikein. Nolla,
+    tyhjä merkkijono ja False ovat oikeita arvoja eivätkä muutu viivaksi.
     """
     df = df.copy()
     for sarake in df.columns:
@@ -106,7 +95,7 @@ def _tarkistus_vanhentunut(viimeisin_alku: str | None, tanaan: date) -> str | No
     """Palauttaa varoitustekstin, jos onnistuneesta tarkistuksesta on yli 3 päivää.
 
     Automaattinen ajo voi epäonnistua kenenkään huomaamatta, jolloin stoppeja
-    ei tarkisteta (vaihe 6a). Raja on 3 päivää, koska normaali väli on
+    ei tarkisteta. Raja on 3 päivää, koska normaali väli on
     lauantaista tiistaihin.
     """
     if viimeisin_alku is None:
@@ -124,7 +113,7 @@ def _tarkistus_vanhentunut(viimeisin_alku: str | None, tanaan: date) -> str | No
 
 
 def _suomi_aika(aikaleima: str) -> str:
-    """Muuntaa ISO-aikaleiman muotoon 3.11.2026 klo 15.39 (vaihe 5e).
+    """Muuntaa ISO-aikaleiman muotoon 3.11.2026 klo 15.39.
 
     Pelkkä päivämäärä (ilman T-osaa) muotoillaan ilman kellonaikaa.
     """
@@ -136,7 +125,7 @@ def _suomi_aika(aikaleima: str) -> str:
 
 
 def _kuukauden_nimi(kuukausi: str) -> str:
-    """Muuntaa kuukausiavaimen (2026-11) muotoon Marraskuu 2026 (vaihe 5e)."""
+    """Muuntaa kuukausiavaimen (2026-11) muotoon Marraskuu 2026."""
     nimet = (
         "Tammikuu",
         "Helmikuu",
@@ -159,8 +148,7 @@ def _kuukaudet(tapahtumat: list[dict], tanaan: date) -> list[str]:
     """Palauttaa kuukaudet ensimmäisestä tapahtumasta tähän kuuhun, uusin ensin.
 
     Kuluva kuukausi on aina mukana, vaikka siinä ei olisi tapahtumia: valinta
-    alkaa siitä, ja tyhjä kuukausi näkyy tyhjänä eikä katoa listasta
-    (vaihe 5e).
+    alkaa siitä, ja tyhjä kuukausi näkyy tyhjänä eikä katoa listasta.
     """
     vuosi, kk = tanaan.year, tanaan.month
     alku = min(
@@ -179,7 +167,7 @@ def _kuukaudet(tapahtumat: list[dict], tanaan: date) -> list[str]:
 
 
 def _tapahtumataulukko(tapahtumat: list[dict], kuukausi: str) -> pd.DataFrame:
-    """Rajaa tapahtumat kuukauteen ja muotoilee ne näytettäväksi (vaihe 5e).
+    """Rajaa tapahtumat kuukauteen ja muotoilee ne näytettäväksi.
 
     Luvut muotoillaan tekstiksi kiinteillä desimaaleilla, koska ostorivin
     tulos on viiva, eikä viiva ja luku samassa sarakkeessa salli
@@ -218,7 +206,7 @@ def _tapahtumataulukko(tapahtumat: list[dict], kuukausi: str) -> pd.DataFrame:
 
 
 def _kuukauden_yhteenveto(tapahtumat: list[dict], kuukausi: str) -> str:
-    """Kokoaa kuukauden ostot, myynnit ja toteutuneen tuloksen riville (vaihe 5e)."""
+    """Kokoaa kuukauden ostot, myynnit ja toteutuneen tuloksen riville."""
     kuun = [t for t in tapahtumat if t["time"].startswith(kuukausi)]
     ostoja = sum(1 for t in kuun if t["kind"] == "osto")
     myynnit = [t for t in kuun if t["kind"] == "myynti"]
@@ -231,9 +219,9 @@ def _kuukauden_yhteenveto(tapahtumat: list[dict], kuukausi: str) -> str:
 
 
 def _kielto_ohitettu(pisteytys: dict, kielto: dict) -> bool:
-    """Kertoo, ohittaako nousutrendin paluu takaisinostokiellon (vaihe 5e).
+    """Kertoo, ohittaako nousutrendin paluu takaisinostokiellon.
 
-    Sama sääntö kuin Agentti 3:n _check_cooldown_bypass():ssa (vaihe 3e):
+    Sama sääntö kuin Agentti 3:n _check_cooldown_bypass():ssa:
     EMA20 on nyt EMA100:n yläpuolella ja viimeisin risteys on myyntipäivänä
     tai sen jälkeen. Näkymä ei tuo agents-pakettia, koska tuonti alustaisi
     lokituksen (loki.get_logger moduulitasolla) dashboard-prosessiin. Testi
@@ -258,7 +246,7 @@ def _pisteiden_tila(
     salkku_taynna: bool,
     kateinen_riittaa: bool,
 ) -> str:
-    """Kertoo lyhyesti, voiko osakkeen ostaa nyt ja jos ei, miksi (vaihe 5e).
+    """Kertoo lyhyesti, voiko osakkeen ostaa nyt ja jos ei, miksi.
 
     Tarkistukset ovat samassa järjestyksessä kuin Agentti 3:lla: omistus ja
     kielto, sitten ostoraja, sitten salkun tila. Lopullinen päätös tehdään
@@ -281,13 +269,12 @@ def _pisteiden_tila(
 
 
 def _tuottosarja(tilannekuvat: list[dict]) -> pd.DataFrame:
-    """Muuntaa tilannekuvat tuottosarjaksi: yksi rivi per päivä (vaihe 5d).
+    """Muuntaa tilannekuvat tuottosarjaksi: yksi rivi per päivä.
 
     Lähtöpiste on ensimmäinen tilannekuva jolla on vertailukurssi - sama
-    sääntö kuin Agentti 4:llä (agents/raportoija.py), jotta viimeinen rivi on
-    sama luku kuin tarkistusajon lokirivi. Sitä aiemmat tilannekuvat jäävät
-    pois. Samalta päivältä käytetään viimeisintä tilannekuvaa (lista on
-    id-järjestyksessä). Tuotot prosentteina, pyöristämättä.
+    sääntö kuin Agentti 4:llä, jotta viimeinen rivi on sama luku kuin
+    tarkistusajon lokirivi. Samalta päivältä käytetään viimeisintä
+    tilannekuvaa. Tuotot prosentteina, pyöristämättä.
     """
     sarakkeet = ["pvm", "salkku_pct", "vertailu_pct", "ero_pct"]
     lahto_indeksi = next(
@@ -399,13 +386,9 @@ def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
 def _ajoikkuna_huomautus(nyt_et: datetime) -> str | None:
     """Palauttaa huomautustekstin jos data ei ole viela valmis, muuten None.
 
-    Kayttaa samaa porssiaika.is_data_ready()-tarkistusta jota orkestroija
-    kayttaa ajon kieltamiseen - nakyma ja orkestroija katsovat samaa
-    totuutta. Korvaa vanhan "porssi auki" -palkin, joka nayttaytyi vain
-    porssin aukioloaikana: ajo kieltaytyy myos klo 16:00-24:00 New Yorkin
-    aikaa porssin sulkeuduttua, koska paiva ei vaihdu ennen keskiyota -
-    siina ikkunassa vanha palkki nayttai vihreaa valoa ja punaisen virheen
-    perään. Kertoo milloin ajo onnistuu, ei mika on kiinni.
+    Sama porssiaika.is_data_ready() kuin orkestroijalla. Ajo kieltaytyy myos
+    porssin sulkeuduttua, koska paiva ei vaihdu New Yorkissa ennen keskiyota,
+    joten teksti kertoo milloin ajo onnistuu eika onko porssi auki.
     """
     valmis, _ = porssiaika.is_data_ready(nyt_et)
     if valmis:
@@ -416,19 +399,13 @@ def _ajoikkuna_huomautus(nyt_et: datetime) -> str | None:
 def _aja_orkestroija(ajotyyppi: str, loki_paikka) -> int:
     """Kaynnistaa core.orkestroijan aliprosessina ja nayttaa lokin livena.
 
-    Aliprosessina eika suorana run_normal()-kutsuna, jotta agentin
-    kaatuminen ei kaada koko nakymaa. -u pakottaa puskuroimattoman
-    tulostuksen (muuten et nakisi mitaan ennen kuin ajo on ohi), ja
-    stderr=STDOUT yhdistaa virhevirran koska Pythonin logging kirjoittaa
-    oletuksena sinne - ilman yhdistamista live-loki olisi tyhja vaikka ajo
-    toimisi. Palauttaa paluukoodin (0 onnistui, 1 kaatui, 2 data ei ollut
-    valmis, 3 toinen ajo kaynnissa); jos Popen itse epaonnistuu (esim. venv
-    puuttuu), poikkeus nousee kutsujalle asti - sita ei niellä tassa, jotta kutsuja voi
-    nayttaa sen kayttajalle eika mikaan epaonnistu hiljaa.
+    Aliprosessina, jotta agentin kaatuminen ei kaada nakymaa. -u pakottaa
+    puskuroimattoman tulostuksen, ja stderr=STDOUT tarvitaan koska logging
+    kirjoittaa stderriin - muuten live-loki olisi tyhja. Palauttaa
+    paluukoodin; Popenin oma poikkeus nousee kutsujalle.
 
-    EI kirjoita lopputulosta loki_paikka:an - vain lokirivit. Kutsuja
-    paattaa miten paluukoodi nayttaytyy (vari, teksti), jotta lokiplaceholder
-    ei tyhjenny/ylikirjoitu ennen kuin kayttaja nakee sen sisallon.
+    Kirjoittaa loki_paikka:an vain lokirivit. Kutsuja nayttaa lopputuloksen
+    erikseen, jottei loki ylikirjoitu.
     """
     venv_python = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
     process = subprocess.Popen(
@@ -646,14 +623,9 @@ else:
     alarivi = st.columns([1, 1, 1.4])
 
     with alarivi[0], st.container(border=True):
-        # Tarkistusajossa Agentti 1 ei pisteyta eika jarjesta ehdokkaita -
-        # se listaa omistetut positiot Agentti 2:lle hinnoiteltavaksi, ei
-        # etsi uusia ostettavia. score/rank ovat silloin NULL taysin
-        # oikeutetusti, ja "advanced" olisi aina Kylla (kaikki omistetut
-        # positiot menevat maaritelmallisesti jatkoon) - kolme saraketta
-        # joista ei saisi mitaan tietoa. run_type on tiedossa etukateen
-        # alasvetovalikosta, joten ratkaisu perustuu siihen eika siihen
-        # sattuvatko sarakkeet olemaan tyhjia talla kertaa.
+        # Tarkistusajossa score ja rank ovat aina NULL ja "jatkoon" aina
+        # Kylla, joten sarakkeet valitaan ajotyypin mukaan eika sen mukaan
+        # sattuvatko ne olemaan tyhjia.
         tarkistusajo = valittu_ajo["run_type"] == "tarkistus"
         st.markdown(
             "**Agentti 1 – tarkistettavat positiot**"
@@ -734,10 +706,7 @@ else:
                 column_config=_RR_PISTEET_SARAKE,
             )
 
-        # Tyhja osio jatetaan kokonaan pois - tyhja otsikko olisi kohinaa
-        # (ks. CLAUDE.md, vaihe 2i). Nakyy vain kun tama ajo oikeasti ohitti
-        # symboleja, joten CVLT-tyyppinen katoaminen ei jaa enaa arvailun
-        # varaan.
+        # Osio nakyy vain, kun ajo ohitti symboleja: tyhja otsikko olisi kohinaa.
         ohitukset, virhe_ohitukset = _turvallinen_haku(tietokanta.get_skips, run_id)
         if virhe_ohitukset:
             st.info(virhe_ohitukset)
@@ -819,27 +788,21 @@ if klik_tarkistus or klik_normaali:
     try:
         paluukoodi = _aja_orkestroija(ajotyyppi, loki_paikka)
     except Exception as virhe:
-        # Ei saa epaonnistua hiljaa - esim. Popen voi heittaa jos venv
-        # puuttuu. Virhe nakyy lokipaikassa, ei kaadu koko sivua.
+        # Esim. Popen heittaa jos venv puuttuu - virhe nakyy, sivu ei kaadu.
         loki_paikka.exception(virhe)
     finally:
-        # Aina, tapahtui mita tahansa - muuten poikkeus jattaisi napit
-        # pysyvasti pois kaytosta eika kayttaja paasisi yrittamaan uudelleen.
+        # Muuten poikkeus jattaisi napit pysyvasti pois kaytosta.
         st.session_state["ajo_kaynnissa"] = False
 
-    # Paluukoodi 2 (core/orkestroija.py: DataNotReadyError) ei ole
-    # kaatuminen vaan kieltaytyminen - eri vari, eri teksti, ei runs-riviä
-    # syntynyt. tila_paikka on oma paikkansa loki_paikan ALLA samassa
-    # Hallinta-ruudussa, joten loki_paikan sisalto ei katoa kun tila
-    # kirjoitetaan - "katso loki ylla" pitaa taas paikkansa.
+    # Paluukoodit 2 ja 3 ovat kieltaytymisia, eivat kaatumisia, joten ne
+    # naytetaan neutraalisti. tila_paikka on loki_paikan alla, jottei loki
+    # katoa kun tila kirjoitetaan.
     if paluukoodi == 2:
         tila_paikka.info(
             "Markkinadata ei ollut vielä valmis - mitään ei kirjattu. "
             "Yritä uudestaan aamulla."
         )
     elif paluukoodi == 3:
-        # core/ajolukko.py: RunLockedError - myos kieltaytyminen, ei kaatuminen
-        # (vaihe 6a).
         tila_paikka.info(
             "Toinen ajo on jo käynnissä (esim. ajastettu ajo) - mitään ei "
             "kirjattu. Odota, että se valmistuu, ja yritä sitten uudelleen."

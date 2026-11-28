@@ -1,4 +1,4 @@
-"""Testit core/ajolukko.py:lle (vaihe 6a)."""
+"""Testit core/ajolukko.py:lle."""
 
 import subprocess
 import sys

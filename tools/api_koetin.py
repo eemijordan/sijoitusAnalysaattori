@@ -60,9 +60,8 @@ TWELVE_DATA_PAATEPISTEET = [
 ]
 
 # Agentti 2:n pisteytys tarvitsee nama viisi Twelve Data -paatepistetta.
-# Kahdella symbolilla: AAPL (suuryhtio, varmasti dataa) ja TKNO (pieni
-# yhtio, oikea ehdokas aiemmasta ajosta) - jotta nahdaan toimiiko data
-# myos pienelle nimelle, ei vain suurelle.
+# AAPL (suuryhtio) ja TKNO (pieni yhtio), jotta nahdaan toimiiko data myos
+# pienelle nimelle.
 INDIKAATTORI_SYMBOLIT = ["AAPL", "TKNO"]
 QUOTE_TARKISTETTAVAT_KENTAT = [
     "close",
@@ -331,15 +330,14 @@ def main() -> None:
 
     _tulosta_suuntajakaumat(tulokset)
 
-    # --- Kertaluontoinen suodatinvertailu: toimivatko transactionType/type
-    # -parametrit? Oma erillinen lohko - helppo poistaa myohemmin yhtena palana. ---
+    # --- Suodatinvertailu: toimivatko transactionType/type-parametrit? ---
     print("\n########## Suodatinvertailu (kertaluontoinen) ##########")
     _vertaa_paria(
         "insider-search-ilman", "insider-search-ostot", "transactionType", tulokset
     )
     _vertaa_paria("senate-latest", "senate-ostot", "type", tulokset)
 
-    # --- Vaihe 2a: Twelve Data -indikaattorit AAPL:lle ja TKNO:lle ---
+    # --- Twelve Data -indikaattorit AAPL:lle ja TKNO:lle ---
     print("\n########## Twelve Data -indikaattorit (AAPL + TKNO) ##########")
     for symboli in INDIKAATTORI_SYMBOLIT:
         for indikaattori in ("quote", "atr", "rsi", "sma50", "sma200"):
@@ -350,10 +348,10 @@ def main() -> None:
     _tulosta_quote_kentat(tulokset, INDIKAATTORI_SYMBOLIT)
     _tulosta_sma200_tkno(tulokset)
 
-    # --- Vaihe 2a: Twelve Datan minuuttiraja (12 perakkaista quote-kutsua) ---
+    # --- Twelve Datan minuuttiraja (12 perakkaista quote-kutsua) ---
     _koeta_minuuttiraja(twelve_data_avain)
 
-    # --- Vaihe 2a: FMP:n historialliset tunnusluvut (P/E) ---
+    # --- FMP:n historialliset tunnusluvut (P/E) ---
     print("\n########## FMP ratios / ratios-ttm (AAPL, TKNO, TCRX) ##########")
     for symboli in FMP_RATIOS_SYMBOLIT:
         tulokset[f"ratios-{symboli}"] = _koeta(

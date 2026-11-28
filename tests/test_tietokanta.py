@@ -164,7 +164,7 @@ def test_ehdokkaan_pisteet_tallentuvat_ja_luetaan_takaisin(db_polku):
     assert rivit[0]["score"] == 7.5
 
 
-# --- technical_scores: stop_loss, target_price, rr_ratio (vaihe 2g) ---
+# --- technical_scores: stop_loss, target_price, rr_ratio ---
 
 
 def test_pisteytys_tallentaa_stopin_tavoitteen_ja_rr_suhteen(db_polku):
@@ -209,7 +209,7 @@ def test_pisteytys_ilman_stop_parametreja_tallentaa_nonet(db_polku):
     assert rivit[0]["rr_ratio"] is None
 
 
-# --- technical_scores.stop_source (vaihe 2j) ---
+# --- technical_scores.stop_source ---
 
 
 def test_pisteytys_tallentaa_stop_sourcen(db_polku):
@@ -287,7 +287,7 @@ def test_init_database_lisaa_stop_sourcen_vanhaan_kantaan_rivit_sailyvat(db_polk
     assert rivit[0]["stop_source"] is None  # vanhalle riville ei keksita perustetta
 
 
-# --- technical_scores.ema_fast/ema_slow/ema_cross_date (vaihe 3d) ---
+# --- technical_scores.ema_fast/ema_slow/ema_cross_date ---
 
 
 def test_pisteytys_tallentaa_ema_kentat(db_polku):
@@ -378,7 +378,7 @@ def test_init_database_lisaa_ema_sarakkeet_vanhaan_kantaan_rivit_sailyvat(db_pol
     assert rivit[0]["ema_cross_date"] is None
 
 
-# --- get_cooldown_symbols(): vaihe 3c ---
+# --- get_cooldown_symbols() ---
 
 
 def test_jaahy_voimassa_kun_myyty_hiljattain(db_polku):
@@ -406,7 +406,7 @@ def test_jaahy_voimassa_kun_myyty_hiljattain(db_polku):
 
     jaahyt = tietokanta.get_cooldown_symbols(30, tanaan, db_path=db_polku)
 
-    # Vaihe 3e: seka paattymis- etta myyntipaiva palautetaan suoraan.
+    # Seka paattymis- etta myyntipaiva palautetaan suoraan.
     assert jaahyt == {
         "AAPL": {
             "until": (tanaan - timedelta(days=10) + timedelta(days=30)).isoformat(),
@@ -610,7 +610,7 @@ def test_kelvoton_status_hylataan_check_rajoitteella(db_polku):
         tietokanta.finish_run("ajo1", "olematon", db_path=db_polku)
 
 
-# --- mark_stale_runs_interrupted(): vaihe 6 ---
+# --- mark_stale_runs_interrupted() ---
 
 
 def test_vanha_kesken_ajo_merkitaan_keskeytyneeksi(db_polku):
@@ -663,7 +663,7 @@ def test_ei_vanhoja_ajoja_palauttaa_nollan(db_polku):
     assert tietokanta.mark_stale_runs_interrupted(db_path=db_polku) == 0
 
 
-# --- market_reference ja portfolio_snapshots: vaihe 4a ---
+# --- market_reference ja portfolio_snapshots ---
 
 
 def test_vertailukurssi_tallentuu_ja_luetaan_takaisin(db_polku):
@@ -735,7 +735,7 @@ def test_tilannekuva_ilman_vertailukurssia_tallentaa_nonen(db_polku):
     assert rivit[0]["benchmark_price"] is None
 
 
-# --- holdings_return_pct: vaihe 4a jatko ---
+# --- holdings_return_pct ---
 
 
 def test_holdings_return_pct_tallentuu_ja_luetaan_takaisin(db_polku):
@@ -772,10 +772,9 @@ def test_holdings_return_pct_none_tallentuu_ja_luetaan_takaisin(db_polku):
 
 
 def test_init_database_lisaa_holdings_return_pct_vanhaan_kantaan(db_polku):
-    # Jaljittelee tuotantokantaa joka luotiin ennen vaihe 4a jatkoa: taulu on
-    # jo olemassa ilman uutta saraketta. CREATE TABLE IF NOT EXISTS ei
-    # koskaan lisaisi saraketta talleiseen tauluun - _migrate_missing_
-    # columns():n (vaihe D2) pitaa tehda se ALTER TABLE:lla.
+    # Jaljittelee vanhaa tuotantokantaa: taulu on jo olemassa ilman saraketta.
+    # CREATE TABLE IF NOT EXISTS ei koskaan lisaisi saraketta talleiseen
+    # tauluun - _migrate_missing_columns():n pitaa tehda se ALTER TABLE:lla.
     yhteys = tietokanta.open_connection(db_polku)
     try:
         yhteys.execute(
@@ -1078,7 +1077,7 @@ def test_viimeisin_pisteytys_puuttuva_symboli_palauttaa_nonen(db_polku):
     assert tietokanta.get_latest_score_for_symbol("AAPL", db_path=db_polku) is None
 
 
-# --- get_recent_runs() ja get_latest_scores(): vaiheet 5 ja 5e (dashboard) ---
+# --- get_recent_runs() ja get_latest_scores() (dashboard) ---
 
 
 def _kaynnista_ja_paata_ajo(db_polku, run_id):
@@ -1214,7 +1213,7 @@ def test_viimeisimmat_pisteet_tyhja_kanta_palauttaa_tyhjan_listan(db_polku):
     assert tietokanta.get_latest_scores(db_path=db_polku) == []
 
 
-# --- get_transactions(): vaihe 5e (tapahtumaloki) ---
+# --- get_transactions() (tapahtumaloki) ---
 
 
 def test_tapahtumat_tyhja_kanta_palauttaa_tyhjan_listan(db_polku):
@@ -1345,7 +1344,7 @@ def test_tapahtumat_jarjestyvat_ajan_mukaan_uusin_ensin(db_polku):
     assert [t["symbol"] for t in tapahtumat] == ["AAA", "BBB"]
 
 
-# --- skipped_symbols: insert_skip() / get_skips() (vaihe 2i) ---
+# --- skipped_symbols: insert_skip() / get_skips() ---
 
 
 def test_ohitus_tallentuu_ja_luetaan_takaisin(db_polku):
@@ -1417,7 +1416,7 @@ def test_init_database_lisaa_skipped_symbols_taulun_vanhaan_kantaan_ilman_migraa
     assert tietokanta.get_skips("ajo1", db_path=db_polku) == []
 
 
-# --- ajastuksen lukufunktiot (vaihe 6a) ---
+# --- ajastuksen lukufunktiot ---
 
 
 def _kirjaa_ajo(polku, run_id, run_type, started_at, status):
@@ -1479,7 +1478,7 @@ def test_get_last_completed_run_ei_yhtaan_none(tmp_path):
     assert tietokanta.get_last_completed_run("tarkistus", db_path=polku) is None
 
 
-# --- vaihe 6b: run_exists ja API-avainten peittaminen ---
+# --- run_exists ja API-avainten peittaminen ---
 
 
 def test_run_exists(tmp_path):

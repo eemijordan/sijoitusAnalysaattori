@@ -69,10 +69,9 @@ def test_taysi_pistemaara_antaa_10():
 
 
 def test_regressio_calculate_score_ei_muutu_stop_ja_tavoite_lisayksessa():
-    # Vaihe 2g lisasi calculate_stop_and_target()-funktion mutta calculate_score()
-    # itse ei saa muuttua: sama syote -> tasmalleen sama pistemaara, indikaattorit
-    # ja perustelu kuin ennen tata vaihetta, eika stop/tavoite kuulu tahan paluuarvoon.
-    # Vaihe 2k: atr 1.5 -> 1.0, jotta riski on yha tasan 3 jatkuvalla kaavalla.
+    # calculate_score() ei saa riippua calculate_stop_and_target():sta: sama
+    # syote -> sama pistemaara, indikaattorit ja perustelu, eika stop/tavoite
+    # kuulu tahan paluuarvoon. atr 1.0 antaa riskiksi tasan 3.
     price_data = _price_data(
         current_price=100.0, sma50=90.0, sma200=80.0, high_52w=120.0, low_52w=60.0
     )
@@ -185,7 +184,7 @@ def test_puuttuva_atr_ja_rsi_eivat_kaada_laskentaa():
     assert score == 4  # pelkka trendi (2+2)
 
 
-# --- Vaihe 2k: jatkuva pisteytys ---
+# --- jatkuva pisteytys ---
 
 _PISTEET = ((0.0, 0.0), (10.0, 4.0), (20.0, 4.0))
 
@@ -691,11 +690,8 @@ def test_uusin_pohja_nykyhinnan_ylapuolella_ohitetaan_valitaan_edellinen():
 
 # --- calculate_stop_and_target(): puhdas logiikka, ei verkkoa eika tietokantaa ---
 #
-# Vaihe 2j korvasi ATR-pohjaisen stopin edellisen pohjan alle asetetulla
-# stopilla (ks. CLAUDE.md). Vanhat ATR-testit (puuttuva ATR, valtava ATR joka
-# vei stopin negatiiviseksi) eivat enaa kuvaa mitaan tilannetta - stop on nyt
-# aina maaritelty prosenttietaisyytena pohjasta tai kattona, koskaan ATR:sta,
-# eika voi koskaan menna nollaan tai alle (ks.
+# Stop asetetaan edellisen pohjan alle tai kattoon, joten se on aina
+# maaritelty eika voi menna nollaan tai alle (ks.
 # test_stop_on_aina_alle_hinnan_ja_yli_nollan).
 
 
@@ -1562,7 +1558,7 @@ def test_aja_ohjelmointivirhe_calculate_scoressa_ei_ohitu_hiljaa(tmp_path, monke
         tekninen_analyytikko.run("ajo1", "normaali", db_path=polku)
 
 
-# --- vaihe 2j: olemassa oleva position oma stop ei muutu tarkistusajossa ---
+# --- olemassa oleva position oma stop ei muutu tarkistusajossa ---
 
 
 def test_tarkistusajo_ei_muuta_position_omaa_ostohetken_stoppia(tmp_path, monkeypatch):
@@ -1606,7 +1602,7 @@ def test_tarkistusajo_ei_muuta_position_omaa_ostohetken_stoppia(tmp_path, monkey
     assert uusi_pisteytys["stop_source"] == "viikkopohja"
 
 
-# --- calculate_ema(): puhdas logiikka, ei verkkoa eika tietokantaa (vaihe 3d) ---
+# --- calculate_ema(): puhdas logiikka, ei verkkoa eika tietokantaa ---
 
 
 def test_ema_vakiosarja_antaa_saman_vakion():
@@ -1688,7 +1684,7 @@ def test_cross_tasatilanne_ei_ole_alapuolella():
     assert risteys == "2026-01-03"  # ei toisena paivana, koska 4 == 4 ei ole alle
 
 
-# --- EMA-historia (1000 pv) ei vaikuta muihin laskelmiin (vaihe 3d) ---
+# --- EMA-historia (1000 pv) ei vaikuta muihin laskelmiin ---
 
 
 def _synteettiset_paivapalkit(maara, viimeisin_paiva):

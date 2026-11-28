@@ -9,12 +9,11 @@ from dotenv import load_dotenv
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
-# Nostetaan aina kun pistemalli tai siihen vaikuttava vakio muuttuu (ks.
-# CLAUDE.md) - ihmisluettava merkintä. Varsinainen totuus ajon toistamiseksi
-# on git-commit (ks. core/orkestroija.py), koska se ei voi unohtua.
+# Nostetaan aina kun pistemalli tai siihen vaikuttava vakio muuttuu -
+# ihmisluettava merkintä. Varsinainen totuus ajon toistamiseksi on
+# runs.git_commit, koska se ei voi unohtua.
 MODEL_VERSION = "1.2"
 
-# Sijoitusvakiot (ks. CLAUDE.md)
 INITIAL_CAPITAL = 10000  # USD
 POSITION_SIZE = 1000  # USD per positio (10 %)
 MAX_POSITIONS = 10
@@ -47,32 +46,19 @@ MAX_PRICE_DRIFT = 0.05  # 5 %
 # joten ilman tätä botti ostaisi yhtä innokkaasti 20 % pakkasella kuin
 # ensimmäisenä päivänä.
 PORTFOLIO_STOP_LEVEL = 0.80  # osuus INITIAL_CAPITAL:sta
-# Prosenttiraja jolla ZigZag-heilahdus vahvistetaan pohjaksi (vaihe 2j): kurssin
-# on laskettava vähintään tämän verran edellisestä huipusta JA noustava
-# vähintään tämän verran pohjasta, ennen kuin pohja kirjataan. Isompi arvo
-# löytää vain isoja heilahduksia, pienempi myös pieniä - raja vastaa
-# TradingViewn Zig Zag -indikaattorin prosenttiasetusta (Deviation), joten
-# tasoa voi kokeilla kuvaajassa ennen kuin muuttaa vakiota.
+# ZigZag-heilahduksen vahvistusraja: kurssin on laskettava vähintään tämän
+# verran huipusta ja noustava saman verran pohjasta. Vastaa TradingViewn
+# Zig Zag -indikaattorin Deviation-asetusta, joten tasoa voi kokeilla kuvaajassa.
 SWING_MIN_MOVE_WEEKLY = 0.10
-# Päiväraja on tarkoituksella pienempi kuin viikkoraja: viikkopalkin alin
-# kurssi on jo sen päivien alimpien minimi, joten samalla rajalla päivä- ja
-# viikkokaavio löytäisivät lähes samat heilahdukset eikä porrastus toisi
-# mitään uutta. Päiväkaavio on varasuunnitelma tilanteeseen jossa iso
-# viikkoheilahdus on liian kaukana, ja silloin halutaan lähempi, pienempi
-# mutta silti selkeä heilahdus.
+# Pienempi kuin viikkoraja: viikkopalkin alin on jo päivien alimpien minimi,
+# joten samalla rajalla päivä- ja viikkokaavio löytäisivät samat heilahdukset.
 SWING_MIN_MOVE_DAILY = 0.05
-# Stop asetetaan edellisen vahvistetun pohjan (viikko ensin, sitten päivä)
-# alle - kohtaan jonka alittuminen tarkoittaa että nousun rakenne on oikeasti
-# rikki, ei vain tavallista päivittäisheiluntaa (ks. CLAUDE.md, vaihe 2j).
-# Jos yksikään pohja ei ole tämän etäisyyden sisällä, stop asetetaan tähän
-# kattoon hinnasta.
+# Stop asetetaan edellisen vahvistetun pohjan alle (viikko ensin, sitten päivä).
+# Jos yksikään pohja ei ole tämän etäisyyden sisällä, stop on tämä katto.
 STOP_MAX_DISTANCE = 0.20
-# EMA-historia haetaan pidemmältä ajalta kuin muut laskelmat (ks. CLAUDE.md,
-# vaihe 3d): EMA alustetaan ensimmäisten päivien keskiarvolla, ja alustuksen
-# vaikutus hiipuu vasta vähitellen - 1000 päivää pitää EMA100:n tarkkana
-# myös jos jaksoa myöhemmin pidennetään. Vain EMA:t käyttävät koko sarjaa,
-# muut laskelmat (SMA:t, 52 viikon huippu, vaiheen 2j pohjat) pysyvät
-# 252 uusimmassa päivässä.
+# EMA alustetaan ensimmäisten päivien keskiarvolla, ja alustuksen vaikutus
+# hiipuu hitaasti: 1000 päivällä EMA100:n alustuksen osuus on alle 0,03 %.
+# Vain EMA:t käyttävät koko sarjaa, muut laskelmat 252 uusinta päivää.
 EMA_HISTORY_DAYS = 1000
 # EMA20/EMA100 valittiin EMA20/EMA200:n sijaan, jotta myyntisääntö reagoi
 # trendin taittumiseen nopeammin.
@@ -82,15 +68,10 @@ EMA_SLOW_PERIOD = 100
 # ajossa eli kahdessa viikossa, jolloin koko salkku edustaa yhta
 # markkinatilannetta eika tuloksesta voi paatella mallista mitaan.
 MAX_BUYS_PER_RUN = 2
-# Stop laukesi koska saanto sanoi etta veto oli vaara. Saman vedon
-# asettaminen uudelleen muutaman paivan paasta maksaa saman tappion
-# toistamiseen. 30 vrk on riittavan pitka katkaisemaan putoavan puukon ja
-# riittavan lyhyt salliakseen aidon paluun myohemmin. Jaahy ohitetaan jos
-# nousutrendi alkaa uudelleen myynnin jalkeen (EMA_FAST_PERIODin EMA nousee
-# EMA_SLOW_PERIODin EMA:n yli myyntipaivana tai sen jalkeen, vaihe 3e) -
-# silloin kyse ei ole enaa samasta vedosta. Sama vakio maaraa myos myytyjen
-# seurannan keston (Agentti 1): seuranta = jaahy, jotta seurattavaa ei voi
-# ostaa pelkilla pisteilla jaahyn paatyttya.
+# Saman vedon asettaminen heti uudelleen maksaa saman tappion toistamiseen;
+# 30 vrk katkaisee putoavan puukon mutta sallii aidon paluun. Maaraa myos
+# myytyjen seurannan keston (Agentti 1): seuranta = jaahy, jotta seurattavaa
+# ei voi ostaa pelkilla pisteilla jaahyn paatyttya.
 REPURCHASE_COOLDOWN_DAYS = 30
 # Twelve Data ei tarjoa indekseja itsessaan, joten S&P 500:n korvikkeena
 # kaytetaan sita seuraavaa ETF:aa. Vertailukohdan pitaa olla se mihin raha
@@ -123,11 +104,8 @@ def get_fmp_key() -> str:
 def snapshot_settings() -> dict:
     """Palauttaa kaikki moduulin vakiot sanakirjana ajon kirjaamista varten.
 
-    Heijastuksella koko moduulin nimiavaruuden yli, ei käsin ylläpidettävästä
-    listasta - muuten lista jäisi jälkeen heti kun seuraava vakio lisätään.
-    Mukaan otetaan nimet jotka ovat kokonaan isoilla kirjaimilla ja joiden
-    arvo on int, float, str tai bool; funktiot, moduulit ja alaviivalla
-    alkavat nimet jäävät automaattisesti pois tyyppitarkistuksen kautta.
+    Heijastuksella, ei käsin ylläpidettävästä listasta, jottei lista jää
+    jälkeen. Mukaan vain isokirjaimiset skalaarit (int, float, str, bool).
     """
     module = sys.modules[__name__]
     return {

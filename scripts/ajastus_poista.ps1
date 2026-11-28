@@ -1,4 +1,4 @@
-# Poistaa ajastetun ajon Tehtavien ajoituksesta (vaihe 6b). Ajot tehdaan
+# Poistaa ajastetun ajon Tehtavien ajoituksesta. Ajot tehdaan
 # sen jalkeen taas vain kasin.
 
 $TehtavanNimi = "Sijoitusanalysaattori"

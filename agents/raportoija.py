@@ -17,11 +17,8 @@ def _resolve_position_price(
 ) -> tuple[float, bool]:
     """Palauttaa (hinta, oliko_tuore) yhdelle avoimelle positiolle.
 
-    Ensisijainen lahde on taman ajon oma pisteytys. Jos sita ei ole, kaytetaan
-    symbolin viimeisinta aiempaa pisteytyshintaa (tietokanta.get_latest_score_
-    for_symbol) - ja jos sitakaan ei ole, buy_price:a. Jalkimmaiset kaksi
-    tapausta merkitaan "ei tuoreeksi", jotta kutsuja voi laskea kuinka moni
-    positio arvostettiin vanhentuneella tiedolla.
+    Jarjestys: taman ajon pisteytys, symbolin viimeisin aiempi pisteytys,
+    buy_price. Kaksi jalkimmaista merkitaan "ei tuoreeksi".
     """
     symbol = position["symbol"]
     fresh = scores_by_symbol.get(symbol)
@@ -40,14 +37,10 @@ def _calculate_holdings_return(
 ) -> tuple[float, int, float | None]:
     """Laskee positioiden arvon ja panotetun oman tuoton ostohinnoista.
 
-    Palauttaa (positions_value, stale_count, holdings_return_pct). Sama
-    silmukka joka jo hakee hinnat _resolve_position_price():lla kerää myos
-    panotetun tuoton, jotta positioita ei kayda kahdesti lapi eika
-    tietokantaa kysella turhaan toiseen kertaan. holdings_return_pct on
-    None jos avoimia positioita ei ole (tai kaikkien buy_price on <= 0) -
-    ei 0, koska nolla nayttaisi valheellisesti tasaiselta tuotolta.
-    Panotus on stake_usd:lla: painottamaton keskiarvo alkaisi valehdella
-    hiljaa heti kun POSITION_SIZE muuttuu tai osittaisia positioita tulee.
+    Palauttaa (positions_value, stale_count, holdings_return_pct).
+    holdings_return_pct on None jos avoimia positioita ei ole - ei 0, koska
+    nolla nayttaisi valheellisesti tasaiselta tuotolta. Painona stake_usd:
+    painottamaton keskiarvo valehtelisi heti kun POSITION_SIZE muuttuu.
     """
     positions_value = 0.0
     stale_count = 0
@@ -72,12 +65,10 @@ def _calculate_holdings_return(
 
 
 def _record_snapshot(run_id: str, scores: list[dict], db_path) -> None:
-    """Laskee ja tallentaa tarkistusajon salkun tilannekuvan (vaihe 4a).
+    """Laskee ja tallentaa tarkistusajon salkun tilannekuvan.
 
-    Salkun absoluuttinen tuotto ei kerro mallista mitaan nousumarkkinassa -
-    ainoa luku joka vastaa kysymykseen "toimiiko tama" on ero SPY:hyn.
-    Siksi tama lasketaan ja tallennetaan jo nyt, jotta tuottokayra syntyy
-    itsestaan eika sita tarvitse koota takautuvasti myohemmin.
+    Absoluuttinen tuotto ei kerro mallista mitaan nousumarkkinassa; ainoa
+    luku joka kertoo toimiiko malli on ero SPY:hyn.
     """
     positions = tietokanta.get_open_positions(db_path=db_path)
     cash = tietokanta.get_cash(db_path=db_path)
@@ -128,8 +119,7 @@ def _record_snapshot(run_id: str, scores: list[dict], db_path) -> None:
     if baseline is not None and benchmark_price is not None:
         benchmark_return = (benchmark_price / baseline["benchmark_price"] - 1) * 100
 
-    # Rivi 1: salkun kokonaistuotto vs. SPY. Muoto pysyy taysin ennallaan -
-    # sita vasten on jo testeja.
+    # Rivi 1: salkun kokonaistuotto vs. SPY.
     if baseline is None:
         _loki.info(f"Ajo {run_id}: {salkku_teksti} | vertailu alkaa tasta ajosta")
     elif benchmark_price is None:
@@ -145,10 +135,8 @@ def _record_snapshot(run_id: str, scores: list[dict], db_path) -> None:
             f"{BENCHMARK_SYMBOL} {benchmark_return:+.2f} % | ero {diff:+.2f} %-yks"
         )
 
-    # Rivi 2: pelkkien osakevalintojen oma tuotto ostohinnoista - eri asia
-    # kuin rivi 1, koska kateispaino ei paase vaikuttamaan siihen. Jatetaan
-    # kokonaan pois jos avoimia positioita ei ole (holdings_return_pct on
-    # silloin None).
+    # Rivi 2: osakevalintojen oma tuotto ostohinnoista, johon kateispaino ei
+    # vaikuta. Jaksot eivat ole samat kuin SPY:lla, siksi varaus.
     if holdings_return_pct is not None:
         holdings_rivi = (
             f"Ajo {run_id}: osakkeet {holdings_return_pct:+.2f} % ostohinnoista"

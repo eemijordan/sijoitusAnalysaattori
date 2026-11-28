@@ -47,25 +47,20 @@ PRICE_HISTORY_DAYS = 252
 SMA50_PERIOD = 50
 SMA200_PERIOD = 200
 
-# Pistemallin kiintopisteet (vaihe 2k, ks. CLAUDE.md). Jokainen osa on
-# paloittain lineaarinen naiden pisteiden kautta, jotta hiuksenhieno ero
-# syotteessa ei muuta pisteita kokonaisella pisteella. Vaihteluvalit ja muoto
-# ovat samat kuin vanhoissa portaissa - vain jyrkanteet on tasoitettu
-# rampeiksi. Tarkoituksella taalla eika asetukset.py:ssa: snapshot_settings()
-# tallentaa vain skalaareja, joten tuplet eivat nakyisi settings_json:issa.
-# Kaava on koodia, ja runs.git_commit kertoo mika versio oli kaytossa.
+# Pistemallin kiintopisteet. Jokainen osa on paloittain lineaarinen naiden
+# pisteiden kautta, jotta hiuksenhieno ero syotteessa ei muuta pisteita
+# kokonaisella pisteella. Taalla eika asetukset.py:ssa, koska
+# snapshot_settings() tallentaa vain skalaareja; runs.git_commit kertoo
+# mika kaava oli kaytossa.
 #
-# Riski (ATR % hinnasta), 0-3: suora viiva vanhojen kaistojen
-# keskipisteiden kautta (1->3, 3->2, 5->1, 7->0).
+# Riski (ATR % hinnasta), 0-3.
 RISK_POINTS = ((1.0, 3.0), (7.0, 0.0))
 # Trendi, 0-2 per vertailu (hinta/SMA50, SMA50/SMA200): ramppi tasapisteen
 # ymparilla, suhde <= 1 - TREND_RAMP -> 0, >= 1 + TREND_RAMP -> 2.
 TREND_RAMP = 0.02
-# Asema 52 viikon vaihteluvalissa (%), 0-2: vanhat jyrkanteet 40 %:ssa ja
-# 85 %:ssa korvattu +-5 prosenttiyksikon rampeilla.
+# Asema 52 viikon vaihteluvalissa (%), 0-2: paras keskialueella.
 POSITION_POINTS = ((35.0, 0.0), (45.0, 2.0), (80.0, 2.0), (90.0, 1.0))
-# Momentti (RSI), -2...+1: vanhat jyrkanteet 30:ssa, 40:ssa, 65:ssa ja
-# 75:ssa korvattu +-5 pisteen rampeilla.
+# Momentti (RSI), -2...+1: yliostettu saa miinusta.
 RSI_POINTS = (
     (25.0, -1.0),
     (35.0, 0.0),
@@ -85,13 +80,9 @@ def _is_rate_limit_error(response: requests.Response, data) -> bool:
 def _get_with_retry(url: str, params: dict) -> requests.Response:
     """Tekee GET-kutsun, uusintayrittäen kerran tilapäisestä verkkovirheestä.
 
-    Tilapäinen verkkovirhe tarkoittaa tässä aikakatkaisua tai yhteysvirhettä.
-    Nämä eivät ole kiintiövirheitä kuten 429 (ks. _fetch_twelvedata_json),
-    vaan hetkellisiä häiriöitä joiden uudelleenyritys todennäköisesti
-    korjaa. Odottaa SYNC_SECONDS ennen uudelleenyritystä ja myös silloin
-    kun toinenkin yritys epäonnistuu, koska epäonnistunutkin kutsu
-    kasvattaa Twelve Datan liukuvaa krediittilaskuria - poikkeuksen ei saa
-    antaa nousta suoraan ilman tätä taukoa.
+    Tilapäinen = aikakatkaisu tai yhteysvirhe. Odottaa SYNC_SECONDS myös kun
+    toinenkin yritys epäonnistuu, koska epäonnistunutkin kutsu kasvattaa
+    Twelve Datan liukuvaa krediittilaskuria.
     """
     try:
         return requests.get(url, params=params, timeout=(CONNECT_TIMEOUT, READ_TIMEOUT))
@@ -163,9 +154,8 @@ def is_bar_ready(bar_date: date, today_et: date) -> tuple[bool, str]:
 def _normalize_bars_oldest_first(bars: list[dict]) -> list[dict]:
     """Muuntaa palkit muotoon {date, high, low} ja järjestää vanhimmasta uusimpaan.
 
-    Twelve Data palauttaa palkit uusin ensin - suunta pitää näkyä koodissa
-    eksplisiittisesti (bars_oldest_first), koska väärinpäin käännetty sarja
-    antaisi uskottavan näköisen mutta väärän tuloksen pohjien haussa.
+    Twelve Data palauttaa palkit uusin ensin. Suunta näkyy nimissä, koska
+    väärinpäin käännetty sarja antaisi uskottavan mutta väärän tuloksen.
     """
     normalized = [
         {
@@ -182,11 +172,8 @@ def _normalize_bars_oldest_first(bars: list[dict]) -> list[dict]:
 def resample_weekly(bars: list[dict]) -> list[dict]:
     """Kokoaa päiväpalkeista viikkopalkit vanhimmasta uusimpaan.
 
-    Ei haeta Twelve Datasta interval=1week - se olisi ylimääräinen API-kutsu
-    per symboli, ja kuluvan viikon palkki olisi kesken samalla tavalla kuin
-    kuluva päiväpalkki (ks. is_bar_ready()). Päiväpalkeista koottuna jokainen
-    päivä on jo valmis. Viikko ryhmitellään ISO-viikon mukaan, jotta
-    vuodenvaihteen yli menevä viikko pysyy yhtenä viikkona.
+    Ei haeta interval=1week: se olisi ylimääräinen API-kutsu, ja kuluvan
+    viikon palkki olisi kesken. ISO-viikko pitää vuodenvaihteen viikon yhtenä.
     """
     daily_bars_oldest_first = _normalize_bars_oldest_first(bars)
 
@@ -218,19 +205,11 @@ def resample_weekly(bars: list[dict]) -> list[dict]:
 def find_swing_lows(bars_oldest_first: list[dict], min_move: float) -> list[dict]:
     """Palauttaa vahvistetut pohjapalkit vanhimmasta uusimpaan (ZigZag).
 
-    Pohja on vain selkeän heilahduksen pohja: kurssi on laskenut siihen
-    vähintään min_move-osuuden edellisestä huipusta JA noussut siitä
-    vähintään min_move-osuuden - pieni notkahdus ei kelpaa. Kääntymä
-    vahvistuu vasta myöhemmällä palkilla, ei sillä palkilla joka teki uuden
-    ääripisteen, joten palkki ei voi vahvistaa pohjaa omalla arvollaan (ks.
-    CLAUDE.md, vaihe 2j). Sama syy tarkistetaan myös laskusuunnassa ennen
-    kääntymää: palkki joka painaa pohjan uuteen, syvempään lukemaan ei voi
-    vahvistaa sitä vanhaa, jo ylitettyä pohjaa vaikka sen oma yläreuna
-    yltäisikin rajan yli - uusi, syvempi pohja tarvitsee oman
-    vahvistuksensa myöhemmältä palkilta. Pohja kirjataan vain siirryttäessä
-    laskusta nousuun - sarjan ensimmäinen kääntymä ylöspäin suoraan
-    alkutilasta ei tuota pohjaa, koska sen lähtöpisteestä ei ole näyttöä
-    että siihen olisi laskettu vähintään rajan verran.
+    Pohja kelpaa vain, kun kurssi on laskenut siihen vähintään min_move
+    huipusta ja noussut siitä saman verran. Kääntymä vahvistuu vasta
+    myöhemmällä palkilla: palkki, joka painaa uuden syvemmän pohjan, ei voi
+    vahvistaa sitä omalla yläreunallaan. Ensimmäinen kääntymä ylöspäin
+    alkutilasta ei tuota pohjaa, koska laskusta siihen ei ole näyttöä.
     """
     if len(bars_oldest_first) < 2:
         return []
@@ -289,8 +268,7 @@ def _calculate_price_stats(bars: list[dict]) -> dict:
     close_prices = [float(p["close"]) for p in bars]
     highs = [float(p["high"]) for p in bars]
     lows = [float(p["low"]) for p in bars]
-    # Paivavaihto dollareissa = volyymi * paatoskurssi. Tama on korvike
-    # markkina-arvolle, jota ei ole saatavilla ilmaistasolla.
+    # Paivavaihto on korvike markkina-arvolle, jota ei ole ilmaistasolla.
     daily_turnovers_usd = [
         float(p["volume"]) * float(p["close"])
         for p in bars
@@ -337,11 +315,7 @@ def _calculate_price_stats(bars: list[dict]) -> dict:
 
 
 def _closes_oldest_first(bars: list[dict]) -> tuple[list[str], list[float]]:
-    """Palauttaa (päivämäärät, päätöskurssit) vanhimmasta uusimpaan.
-
-    Sama suunnanvaihdon periaate kuin _normalize_bars_oldest_first():n
-    high/low-versiossa - Twelve Data palauttaa palkit uusin ensin.
-    """
+    """Palauttaa (päivämäärät, päätöskurssit) vanhimmasta uusimpaan."""
     normalized = sorted(
         ((bar["datetime"][:10], float(bar["close"])) for bar in bars),
         key=lambda item: item[0],
@@ -400,11 +374,8 @@ def fetch_price_data(symbol: str) -> dict | None:
     Nostaa IncompletePriceDataError:in jos uusin palkki on kesken oleva
     pörssipäivä. Palauttaa None jos Twelve Data ei palauttanut dataa lainkaan.
 
-    Haku kattaa EMA_HISTORY_DAYS (1000) päivää yhdellä kutsulla, koska
-    EMA100 tarvitsee pitkän alustusjakson jotta alkuarvon vaikutus on
-    hävinnyt (ks. CLAUDE.md, vaihe 3d). Kaikki muu (SMA:t, 52 viikon huippu,
-    vaiheen 2j pohjat) lasketaan silti täsmälleen samoista PRICE_HISTORY_DAYS
-    (252) uusimmasta palkista kuin ennen - vain EMA:t käyttävät koko sarjaa.
+    Hakee EMA_HISTORY_DAYS päivää yhdellä kutsulla EMA:n alustusta varten;
+    kaikki muu lasketaan PRICE_HISTORY_DAYS uusimmasta palkista.
     """
     apikey = get_twelve_data_key()
     data = _fetch_twelvedata_json(
@@ -507,7 +478,7 @@ def _build_rationale(
     score,
 ) -> str:
     # Osat yhdella desimaalilla. Ne eivat valttamatta summaudu tasmalleen
-    # naytettyyn kokonaisuuteen pyoristyksen takia (ks. CLAUDE.md, vaihe 2k).
+    # naytettyyn kokonaisuuteen pyoristyksen takia, ja se on hyvaksyttya.
     def points(value: float) -> str:
         return f"({value:.1f} p)".replace(".", ",")
 
@@ -575,12 +546,9 @@ def calculate_score(
 ) -> tuple[float, dict, str]:
     """Laskee risk/reward-pisteet (0-10) riskin, trendin, aseman ja RSI:n summana.
 
-    Jokainen osa on jatkuva (paloittain lineaarinen, ks. RISK_POINTS ym.) ja
-    lasketaan täydellä tarkkuudella; summa rajataan välille 0-10 ja
-    pyöristetään kerran yhteen desimaaliin. Pyöristetty arvo on se joka
-    tallennetaan ja jolla Agentti 3 päättää (vaihe 2k).
-
-    Palauttaa (pisteet, indikaattorit, perustelu).
+    Osat lasketaan täydellä tarkkuudella; summa rajataan välille 0-10 ja
+    pyöristetään kerran. Pyöristetty arvo tallennetaan, ja Agentti 3 päättää
+    sillä. Palauttaa (pisteet, indikaattorit, perustelu).
     """
     current_price = price_data["current_price"]
     sma50 = price_data.get("sma50")
@@ -589,7 +557,6 @@ def calculate_score(
     low_52w = price_data.get("low_52w")
     history_days = price_data.get("history_days")
 
-    # RISKI: ATR suhteessa nykyhintaan.
     if atr is not None and current_price > 0:
         atr_pct = atr / current_price * 100
         risk_score = _interpolate(atr_pct, RISK_POINTS)
@@ -597,17 +564,14 @@ def calculate_score(
         atr_pct = None
         risk_score = 0.0
 
-    # TRENDI: hinta/SMA50 (0-2) + SMA50/SMA200 (0-2). Puuttuva SMA200 -
-    # yleensa alle 200 pv historiaa - jattaa vain jalkimmaisen osan pois,
-    # ei olettaa sita nollaksi aanettomasti (nakyy perustelussa).
+    # Puuttuva SMA200 (alle 200 pv historiaa) jattaa jalkimmaisen osan pois,
+    # ja se nakyy perustelussa.
     trend_score = 0.0
     if sma50 is not None and sma50 > 0:
         trend_score += _trend_part(current_price / sma50)
         if sma200 is not None and sma200 > 0:
             trend_score += _trend_part(sma50 / sma200)
 
-    # ASEMA 52 viikon vaihteluvalissa: paras keskialueella, venynyt
-    # ylapaa saa vahemman.
     if high_52w is not None and low_52w is not None and high_52w > low_52w:
         position_pct = (current_price - low_52w) / (high_52w - low_52w) * 100
         position_score = _interpolate(position_pct, POSITION_POINTS)
@@ -615,7 +579,6 @@ def calculate_score(
         position_pct = None
         position_score = 0.0
 
-    # MOMENTTI (RSI).
     rsi_score = _interpolate(rsi, RSI_POINTS) if rsi is not None else 0.0
 
     # Pyoristetaan kerran, vasta summasta - tama arvo tallennetaan ja silla
@@ -671,15 +634,10 @@ def calculate_stop_and_target(
 
     Palauttaa (stop_loss, stop_source, target_price, rr_ratio).
 
-    Stop asetetaan edellisen vahvistetun pohjan alle: viikkopohja ensin (jos
-    enintaan STOP_MAX_DISTANCE alempana), muuten paivapohja, muuten
-    STOP_MAX_DISTANCE hinnan alle (ks. CLAUDE.md, vaihe 2j). Stop on siksi
-    aina maaritelty kun hinta on positiivinen - toisin kuin vanha
-    ATR-pohjainen stop, joka saattoi jaada Nonesiksi.
-
-    Tavoite on edelleen 52 viikon huippu - tarkoituksella eri lahteesta kuin
-    stop, jotta RR-suhde oikeasti vaihtelee osakkeittain eika ole sama luku
-    joka ikiselle osakkeelle.
+    Stop: viikkopohja jos enintaan STOP_MAX_DISTANCE alempana, muuten
+    paivapohja, muuten STOP_MAX_DISTANCE hinnan alle - eli aina maaritelty.
+    Tavoite on 52 viikon huippu, tarkoituksella eri lahteesta kuin stop,
+    jotta RR-suhde vaihtelee osakkeittain. rr_ratio on mittari, ei saanto.
     """
     weekly_distance = (
         (price - swing_low_weekly) / price if swing_low_weekly is not None else None
@@ -717,12 +675,8 @@ def calculate_stop_and_target(
 def _fetch_and_store_benchmark(run_id: str, db_path) -> None:
     """Hakee BENCHMARK_SYMBOL:n hinnan tarkistusajon tuottovertailua varten.
 
-    Kutsutaan ehdokassilmukan ulkopuolella, jotta vertailukurssi tallentuu
-    myos silloin kun avoimia positioita on nolla eika silmukka pyori
-    kertaakaan - muuten tuottokayraan jaisi aukko niina paivina kun salkku
-    on pelkkaa kateista. Haun epaonnistuminen ei saa kaataa ajoa: yksi
-    puuttuva vertailukurssi ei ole syy hylata koko tarkistusajon tuloksia,
-    joten salkun arvo on silti tallennettava (ks. Agentti 4).
+    Kutsutaan ehdokassilmukan ulkopuolella, jotta kurssi tallentuu myos kun
+    positioita on nolla. Epaonnistuminen lokitetaan eika kaada ajoa.
     """
     try:
         price_data = fetch_price_data(BENCHMARK_SYMBOL)
@@ -756,9 +710,8 @@ def run(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) -> str:
     Yhden symbolin virhe ei keskeytä koko ajoa, paitsi IncompletePriceDataError
     jos pörssi on auki (silloin kaikki symbolit ovat yhtä pilalla).
     """
-    # Normaali- ja tarkistusajo lukevat molemmat jatkoon=1-rivit samalla
-    # tavalla - Agentti 1 on jo kirjoittanut aktiiviset positiot naiksi
-    # tarkistusajossa, joten sama haara riittaa.
+    # Tarkistusajossa Agentti 1 on kirjoittanut avoimet positiot
+    # advanced=1-riveiksi, joten sama haku riittaa molemmille ajotyypeille.
     candidates = tietokanta.get_candidates(run_id, advanced_only=True, db_path=db_path)
 
     # Vertailukurssi haetaan vain tarkistusajossa - normaaliajolla ei viela
@@ -834,15 +787,12 @@ def run(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) -> str:
             rsi = fetch_rsi(symbol)
         except IncompletePriceDataError:
             # Ei nielaista: jos porssi on auki, jokainen symboli on yhta
-            # pilalla, joten koko ajon pitaa keskeytya eika vain ohittaa
-            # yksi symboli. Orkestroija kaarii ja lokittaa taman.
+            # pilalla, joten koko ajon pitaa keskeytya.
             raise
         except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-            # Vain verkko- ja datanjasennysvirheet kurssidatan haussa ja
-            # jasennyksessa ohitetaan symbolikohtaisesti. calculate_score()
-            # ja insert_score() ovat tarkoituksella tama try-lohkon
-            # ulkopuolella: niiden virhe on ohjelmointivirhe, ei
-            # verkkovirhe, eika se saa nayttaa samalta.
+            # calculate_score() ja insert_score() ovat tarkoituksella taman
+            # lohkon ulkopuolella: niiden virhe on ohjelmointivirhe, eika se
+            # saa nayttaa samalta kuin verkkovirhe.
             _loki.warning(f"{symbol}: kasittely epaonnistui, ohitetaan - {error}")
             tietokanta.insert_skip(
                 run_id=run_id,

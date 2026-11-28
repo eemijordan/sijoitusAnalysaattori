@@ -218,7 +218,7 @@ def test_lahtotilannekuva_ilman_vertailukurssia_ohitetaan(tmp_path, monkeypatch)
     assert "+2.00 %" in viesti
 
 
-# --- holdings_return_pct: vaihe 4a jatko (positioiden oma tuotto) ---
+# --- holdings_return_pct (positioiden oma tuotto) ---
 
 
 def test_holdings_return_painotetaan_stake_usd_lla(tmp_path):

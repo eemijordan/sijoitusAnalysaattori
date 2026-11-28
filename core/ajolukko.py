@@ -1,4 +1,4 @@
-"""Ajolukko: estää kaksi samanaikaista ajoa samaan tietokantaan (vaihe 6a).
+"""Ajolukko: estää kaksi samanaikaista ajoa samaan tietokantaan.
 
 Lukko on käyttöjärjestelmän tiedostolukko (Windowsissa msvcrt.locking,
 muualla fcntl.flock) tiedostoon ajo.lock tietokannan vieressä. Käyttö-

@@ -20,29 +20,13 @@ _loki = loki.get_logger(__name__)
 
 
 def _check_cooldown_bypass(score: dict, cooldown: dict) -> tuple[bool, str]:
-    """Päättää ohittaako nousutrendin paluu jäähyn (vaihe 3e).
+    """Päättää, ohittaako nousutrendin paluu jäähyn.
 
-    Palauttaa (ohitetaanko, perustelu). Jäähy ohitetaan kun nopea EMA on nyt
-    hitaan yläpuolella ja viimeisin risteys on tapahtunut myyntipäivänä tai
-    sen jälkeen. Jäähyn peruste on "samaa vetoa ei aseteta heti uudelleen" -
-    mutta kun trendi on myynnin jälkeen alkanut uudelleen, kyse ei ole enää
-    samasta vedosta, ja siitä on näyttö.
-
-    Raja sisältyy: ajot tehdään ennen New Yorkin pörssin avautumista, joten
-    myyntipäivän päivämäärällä kirjattu risteys syntyi myyntiä seuraavassa
-    kaupankäyntisessiossa ja on uutta tietoa. Aiempi risteys oli tiedossa jo
-    myyntihetkellä eikä voi kumota myyntiä. Puuttuva EMA-data ei ohita jäähyä,
-    koska ilman dataa ei ole näyttöä trendin paluusta.
-
-    Sääntö koskee kaikkia myyntejä, mutta käytännössä se vaikuttaa vain
-    EMA-myynteihin. EMA-myynti tapahtuu kun nopea EMA on juuri laskenut alle,
-    joten uusi ylösristeys on mahdollinen heti kun trendi palaa. Stop-myynti
-    tapahtuu usein kun nopea EMA on yhä hitaan yläpuolella: uusi ylösristeys
-    vaatii että nopea EMA laskee ensin alle ja nousee sitten takaisin. Jos
-    näin käy, trendi on oikeasti ensin päättynyt ja alkanut uudelleen, ja
-    ohitus on perusteltu. Jos ei, viimeisin risteys on ennen myyntiä ja jäähy
-    pysyy - juuri se "sama veto samaan tappioon" -tilanne jota varten jäähy
-    on olemassa.
+    Palauttaa (ohitetaanko, perustelu). Jäähy ohitetaan, kun nopea EMA on nyt
+    hitaan yläpuolella ja viimeisin risteys on myyntipäivänä tai sen jälkeen:
+    trendi on myynnin jälkeen päättynyt ja alkanut uudelleen, joten kyse ei
+    ole samasta vedosta. Myyntipäivä kelpaa, koska ajot tehdään ennen New
+    Yorkin avautumista. Puuttuva EMA-data ei ohita jäähyä.
     """
     until = cooldown["until"]
     sold_on = cooldown["sold_on"]
@@ -83,15 +67,10 @@ def decide_buy(score: dict, candidate: dict | None, state: dict) -> tuple[str, s
     """Soveltaa 8 ostoehtoa järjestyksessä ja palauttaa (päätös, perustelu).
 
     Päätös on 'osta' tai 'hylatty'. Ensimmäinen läpäisemätön ehto ratkaisee.
-    Ehdot jakautuvat kolmeen kerrokseen: kelpoisuus (saako tätä symbolia edes
-    harkita), laatu (onko tämä hyvä ehdokas) ja kapasiteetti (mahtuuko tämä
-    salkkuun juuri nyt). Jäähy on kelpoisuuskerroksessa duplikaatin rinnalla:
-    symbolia ei saa harkita olipa se kuinka hyvä tahansa - ellei nousutrendi
-    ole alkanut uudelleen myynnin jälkeen (vaihe 3e), jolloin vain jäähyehto
-    poistuu ja muut ehdot pätevät normaalisti. MAX_BUYS_PER_RUN on
-    sen sijaan kapasiteettikerroksen viimeinen ehto - kun se laukeaa, tiedät
-    että ehdokas olisi muuten ostettu, ja juuri se tieto kertoo onko raja
-    oikealla tasolla.
+    Kerrokset: kelpoisuus, laatu ja kapasiteetti. Laatu tarkistetaan ennen
+    kapasiteettia, jotta täydessä salkussa perustelu erottaa huonon ehdokkaan
+    hyvästä, jolle ei ollut tilaa. MAX_BUYS_PER_RUN on viimeisenä: kun se
+    laukeaa, ehdokas olisi muuten ostettu.
     """
     symbol = score.get("symbol")
     price = score.get("price")
@@ -107,17 +86,12 @@ def decide_buy(score: dict, candidate: dict | None, state: dict) -> tuple[str, s
             f"ehtoa 5 ei voida tarkistaa",
         )
 
-    # 2. duplikaatti - sama symboli ei saa olla aktiivisena kahdesti.
+    # 2. duplikaatti.
     if symbol in state["active_symbols"]:
         return "hylatty", f"{symbol} on jo aktiivinen positio (duplikaatti)"
 
-    # 3. jaahy - stopattu tai muuten suljettu symboli ei saa palata heti,
-    # koska sama vedon asettaminen uudelleen maksaisi saman tappion
-    # toistamiseen (ks. REPURCHASE_COOLDOWN_DAYS). Poikkeus: jos nousutrendi
-    # on alkanut uudelleen myynnin jalkeen, kyse ei ole enaa samasta vedosta
-    # (vaihe 3e, ks. _check_cooldown_bypass). Ohitus poistaa vain taman
-    # ehdon - kaikki muut ehdot tarkistetaan normaalisti, koska trendin
-    # paluu ei ole ostosyy vaan vain yhden esteen poistuminen.
+    # 3. jaahy (ks. _check_cooldown_bypass). Ohitus poistaa vain taman
+    # esteen; muut ehdot patevat normaalisti.
     cooldown_text = None
     cooldown = state["cooldowns"].get(symbol)
     if cooldown is not None:
@@ -134,7 +108,7 @@ def decide_buy(score: dict, candidate: dict | None, state: dict) -> tuple[str, s
 
     # 5. hinta ei saa olla karannut liian kauas viiteostohinnasta. Jos
     # viiteostohintaa ei ole, ehto ohitetaan (ei hylata) ja se nakyy
-    # perustelussa - tama ei ole hiljainen huononeminen.
+    # perustelussa.
     reference_price = candidate.get("reference_price") if candidate else None
     price_condition_text = "viiteostohinta puuttuu, ehto 5 ohitettu"
     if reference_price is not None:
@@ -171,10 +145,7 @@ def decide_buy(score: dict, candidate: dict | None, state: dict) -> tuple[str, s
             f"kateinen {state['cash']:.2f} < POSITION_SIZE {POSITION_SIZE}",
         )
 
-    # 8. ostoraja per ajo - hajauttaa sisaanmenot ajassa (ks.
-    # MAX_BUYS_PER_RUN). Vain onnistunut osto kuluttaa kiintiota, joten tama
-    # ehto tarkistetaan viimeisena: se kertoo ainoastaan siita etteivat
-    # kovat rajat enaa estaneet ostoa.
+    # 8. ostoraja per ajo. Vain onnistunut osto kuluttaa kiintiota.
     if state["buys_this_run"] >= MAX_BUYS_PER_RUN:
         return (
             "hylatty",
@@ -204,22 +175,14 @@ def decide_hold_or_sell(position: dict, score: dict | None) -> tuple[str, str]:
        alle ostopäivänä tai sen jälkeen) -> myy.
     4. muuten -> pidä.
 
-    Stop tarkistetaan ennen trendiehtoa - jos kurssi on rikkonut stopin,
-    sillä ei ole väliä missä EMA:t ovat, riskiraja on riskiraja.
-
-    Ei enää tavoitehintaa eikä pisterajaa (ks. CLAUDE.md, vaihe 3d): kiinteä
-    tuottotavoite katkaisisi nousun kesken, ja ostohetken laatupisteet
-    (risk_reward_score) rankaisevat juuri vahvaa nousua - venynyt asema
-    52 viikon vaihteluvälissä ja korkea RSI pudottavat pisteitä täsmälleen
-    silloin kun osake on kovimmassa nousussaan. Huono ostohetki ei ole hyvä
-    myyntihetki, joten ostopisteitä ei voi käyttää myyntisignaalina. Myynti
-    tapahtuu siis vain kahdella tavalla: stop osuu tai trendi päättyy.
+    Ei tavoitehintaa eikä pisterajaa: kiinteä tavoite katkaisisi nousun
+    kesken, ja ostohetken laatupisteet putoavat juuri vahvassa nousussa
+    (venynyt asema, korkea RSI). Huono ostohetki ei ole hyvä myyntihetki.
     """
     price = score.get("price") if score else None
 
-    # 1. tuoretta hintaa ei ole - ei koskaan myyda puuttuvan datan
-    # perusteella. Vaiheen 2f verkkovirheet osoittivat etta symboli voi
-    # kadota ajosta ilman etta mikaan on vialla itse positiossa.
+    # 1. ei koskaan myyda puuttuvan datan perusteella: verkkovirhe voi
+    # pudottaa symbolin ajosta ilman etta itse positiossa on vikaa.
     if score is None:
         return (
             "pida",
@@ -237,14 +200,11 @@ def decide_hold_or_sell(position: dict, score: dict | None) -> tuple[str, str]:
     if stop_loss is not None and price <= stop_loss:
         return "myy", f"stop-loss osui: hinta {price:.2f} <= stop {stop_loss:.2f}"
 
-    # 3. trendi paattyi: nopea EMA on hitaan EMA:n alla, ja risteys tapahtui
-    # ostopaivana tai sen jalkeen. Paivamaaravertailu estaa sen etta positio
-    # joka ostettiin EMA:n ollessa jo alla myytaisiin heti seuraavassa
-    # tarkistuksessa - sellainen myydaan vasta kun nopea EMA on ensin
-    # noussut ostohetken ylapuolelle ja sitten laskenut takaisin alle.
-    # Siihen asti stop suojaa. buy_date on aikaleima (esim.
-    # "2026-09-07T14:17:02"), joten vain paivamaaraosuus ([:10]) vertaillaan
-    # ema_cross_date:n kanssa.
+    # 3. trendi paattyi: nopea EMA on hitaan alla, ja risteys tapahtui
+    # ostopaivana tai sen jalkeen. Muuten positio, joka ostettiin EMA:n
+    # ollessa jo alla, myytaisiin heti seuraavassa tarkistuksessa. Saanto
+    # katsoo tilaa eika tapahtumaa, koska joka paiva ei ole ajoa.
+    # buy_date on aikaleima, joten vertaillaan vain paivamaaraosuutta.
     ema_fast = score.get("ema_fast")
     ema_slow = score.get("ema_slow")
 
@@ -293,20 +253,14 @@ def run(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) -> str:
 
 
 def _run_review(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) -> str:
-    """Tarkistaa jokaisen avoimen position stopin, tavoitteen ja pisteet.
+    """Päättää jokaiselle avoimelle positiolle pito tai myynti.
 
-    Jokaisesta positiosta syntyy tasan yksi päätösrivi ('pida' tai 'myy')
-    riippumatta siitä löytyykö sille tuoretta pisteytystä tältä ajolta.
-    Päätös kirjataan aina ensin, ennen kuin positions- tai portfolio-taulua
-    kosketaan (sääntö "ei sijoituspäätöstä ilman lokia").
+    Jokaisesta positiosta syntyy tasan yksi päätösrivi, ja se kirjataan ennen
+    kuin positions- tai portfolio-taulua kosketaan.
 
-    **Tunnettu rajoitus:** stop ja tavoite tarkistetaan vain päätöskurssia
-    vastaan (technical_scores.price on Agentti 2:n viimeisimmän palkin
-    päätöskurssi, ei sen päivän ylin/alin). Jos osake romahtaa stopin läpi
-    kesken viikon ja toipuu tarkistuspäivään mennessä, tämä ajo näkee vain
-    lievästi tappiollisen päätöskurssin ja päättää pitää - tappioita
-    aliarvioidaan järjestelmällisesti. Korjauspolku (tallentaa jakson ylin/
-    alin Agentti 2:ssa) on tiedossa mutta kuuluu omaan vaiheeseensa.
+    Rajoitus: stop tarkistetaan vain päätöskurssia vastaan, ei päivän alinta.
+    Stopin läpi kesken viikon käynyt ja toipunut osake jää pitoon, joten
+    tappioita aliarvioidaan järjestelmällisesti.
     """
     positions = tietokanta.get_open_positions(db_path=db_path)
     if not positions:
@@ -382,9 +336,8 @@ def _run_normal(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) 
     open_positions = tietokanta.get_open_positions(db_path=db_path)
     cash = tietokanta.get_cash(db_path=db_path)
 
-    # Salkkutason pysaytin ennen silmukkaa. Huom: mittari huomioi vain
-    # toteutuneet tappiot (kateinen + avointen positioiden panokset), koska
-    # avointen positioiden nykyhintoja ei ole saatavilla ilman API-kutsuja.
+    # Salkkutason pysaytin huomioi vain toteutuneet tappiot (kateinen +
+    # panokset), koska nykyhintoja ei ole saatavilla ilman API-kutsuja.
     realized_portfolio_value = cash + sum(p["stake_usd"] for p in open_positions)
     if realized_portfolio_value < PORTFOLIO_STOP_LEVEL * INITIAL_CAPITAL:
         rationale = (

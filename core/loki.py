@@ -13,7 +13,8 @@ _ROOT_NAME = "sijoitusanalysaattori"
 _initialized = False
 
 # Molemmat API:t saavat avaimen URL:n kyselyosassa, ja requestsin
-# virheviestit sisaltavat URL:n (vaihe 6b, ks. CLAUDE.md).
+# virheviestit sisaltavat URL:n. Virheteksti kulkee lokiin, kantaan ja
+# _ajo.json-tiedostoon, joka committataan julkiseen repoon.
 _APIKEY_PATTERN = re.compile(r"(apikey=)[A-Za-z0-9_\-]+", re.IGNORECASE)
 _KEY_ENV_NAMES = ("FMP_API_KEY", "TWELVE_DATA_API_KEY")
 

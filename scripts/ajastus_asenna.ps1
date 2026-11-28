@@ -1,4 +1,4 @@
-# Asentaa ajastetun ajon Windowsin Tehtavien ajoitukseen (vaihe 6b).
+# Asentaa ajastetun ajon Windowsin Tehtavien ajoitukseen.
 # Kayttajan saannot: ti-la klo 10; jos kone on silloin kiinni, ajo kun kone
 # avataan (core/ajastus.py paattaa onko ajo viela ajankohtainen); kone ei
 # koskaan heraa ajoa varten; ajetaan vain kun kayttaja on kirjautuneena;
@@ -27,7 +27,7 @@ $Ajastin = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 `
 # muotoilisi kellonajan pisteilla (10.00.00), jota Tehtavien ajoitus ei ymmarra.
 $Ajastin.StartBoundary = (Get-Date -Hour 10 -Minute 0 -Second 0).ToString(
     "yyyy-MM-ddTHH:mm:ss", [Globalization.CultureInfo]::InvariantCulture)
-# Kirjautumisen jalkeen (vaihe 6c). Jos kone kaynnistetaan vasta klo 10
+# Kirjautumisen jalkeen. Jos kone kaynnistetaan vasta klo 10
 # jalkeen, Windows yrittaa myohastynytta ajoa jo ennen kirjautumista ja
 # luovuttaa, koska tehtava ajetaan vain kirjautuneena (ikkunan takia), eika
 # yrita uudelleen. Tama kaynnistin ajaa tehtavan 2 minuuttia kirjautumisen

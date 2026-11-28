@@ -25,15 +25,13 @@ TIMEOUT = 10
 FMP_BASE = "https://financialmodelingprep.com/stable"
 TWELVE_DATA_STOCKS_URL = "https://api.twelvedata.com/stocks"
 VALIMUISTI_DIR = tietokanta.DATA_DIR / "valimuisti"
-# Kirjoita-kerran-arkisto (ks. CLAUDE.md) - toisin kuin valimuisti, tata ei
-# koskaan siivota eika luetakaan taalta, vain kirjoitetaan. Sama polku jota
-# tietokanta.py kayttaa runs-metatiedostolle (_ajo.json) - yksi totuuden lahde.
+# Kirjoita-kerran-arkisto: toisin kuin valimuistia, tata ei koskaan siivota
+# eika lueta ajon aikana. Vanhaa raakadataa vasten voi testata uutta mallia.
 ARKISTO_DIR = tietokanta.ARKISTO_DIR
 
 PAGE_SIZE = 10
-# Talla FMP-tasolla vain page=0 on sallittu (katto on tilikohtainen, todettu
-# koettimella - page=1 -> 402 kaikilla kolmella paatepisteella). Jos taso
-# joskus paivittyy, riittaa kasvattaa tata lukua.
+# FMP:n ilmaistasolla vain page=0 on sallittu (page=1 -> 402). Jos taso
+# paivittyy, riittaa kasvattaa tata lukua.
 MAX_PAGES = 1
 
 SYMBOL_REGEX = re.compile(r"^[A-Z]{1,5}$")
@@ -42,26 +40,18 @@ AMOUNT_NUMBER_REGEX = re.compile(r"[\d][\d,]*")
 MAX_ANALYST_AGE_DAYS = 14
 MIN_US_SYMBOL_COUNT = 1000
 
-# Twelve Datan /stocks-vastauksessa (country=United States) esiintyvat
-# exchange-arvot: NASDAQ, NYSE, CBOE, IEX, OTC, XSTU (viimeinen on itse
-# asiassa Stuttgartin porssi). Vain kaksi ensimmaista ovat US-paaporssit;
-# loput hylataan (OTC nimenomaisesti pyydetysti, muut alaporssit/ulkomaiset
-# samalla perusteella).
+# Twelve Datan /stocks palauttaa myos CBOE, IEX, OTC ja XSTU (Stuttgart).
+# Vain kaksi US-paaporssia hyvaksytaan.
 ACCEPTED_EXCHANGES = {"NASDAQ", "NYSE"}
 
-# Koko maan /stocks-haku (country=United States, ei exchange-suodatinta)
-# palauttaa yli 20 000 riviaa ja on megatavuja - eri suuruusluokkaa kuin
-# FMP-haut, joten sille tarvitaan oma, pidempi timeout.
+# Koko maan /stocks-haku on yli 20 000 rivia ja megatavuja, joten sille
+# tarvitaan pidempi timeout kuin FMP-hauille.
 SYMBOL_LIST_TIMEOUT = 60
-# Porssien symbolilista ei muutu paivittain (uusia listautumisia muutama
-# viikossa), joten sille riittaa 30 vrk:n valimuisti - raskas haku tehdaan
-# noin kerran kuukaudessa eika joka kylmalla ajolla.
+# Symbolilista muuttuu hitaasti, joten raskas haku riittaa kerran kuussa.
 SYMBOL_LIST_CACHE_DAYS = 30
 SYMBOL_LIST_FILENAME = "twelvedata-stocks"
-# Jos yhden porssin exchange-suodatettu vastaus on nain iso, exchange-
-# parametri on todennakoisesti jaanyt FMP:n/Twelve Datan paassa huomiotta
-# (koko maan vastaus on ~20 000 riviaa, yksittaisen paaporssin pitaisi olla
-# muutama tuhat).
+# Yhden paaporssin vastaus on muutama tuhat rivia. Nain iso vastaus
+# tarkoittaa, etta exchange-parametri jai API:n paassa huomiotta.
 SUSPICIOUSLY_LARGE_EXCHANGE_RESPONSE = 10000
 
 # Karkea jarjestysasteikko "korotus vs. laskenus" -paattelyyn silloin kun
@@ -88,9 +78,7 @@ RATING_ORDER = {
 def _archive_response(run_id: str | None, name: str, data) -> None:
     """Kirjoittaa raa'an vastauksen data/arkisto/<run_id>/<name>.json:iin.
 
-    Ohitetaan jos run_id on None (esim. tools/api_koetin.py tai testit,
-    joilla ei ole ajoa jonka alle arkistoida). Arkistoa ei koskaan lueta
-    täältä - se on kirjoitusta varten, välimuisti hoitaa lukemisen.
+    Ohitetaan jos run_id on None (esim. tools/api_koetin.py tai testit).
     """
     if run_id is None:
         return
@@ -669,8 +657,7 @@ def _best(
 ) -> tuple[int, str | None, float | None]:
     if not observations:
         return 0, None, None
-    # key vertailee vain pisteita (h[0]), joten hintoja (h[2], voi olla
-    # None) ei koskaan verrata keskenaan.
+    # key vertailee vain pisteita, joten None-hintoja ei koskaan verrata.
     return max(observations, key=lambda h: h[0])
 
 
@@ -719,11 +706,8 @@ def _combine_symbol(symbol: str, entry: dict) -> dict:
     # aina kun useampi kuin yksi lahde loytyi, riippumatta bonuksesta.
     source = "molemmat" if len(sources_present) > 1 else sources_present[0]
 
-    # viiteostohinta: vahvin lahde jolla on hinta voittaa (suurin
-    # paras_pisteet jonka paras_hinta ei ole None). Tasapisteissa ratkaisee
-    # LAHTEET-jarjestys (kayty lapi jarjestyksessa, vaihdetaan vain jos
-    # aidosti parempi loytyy), jotta tulos on toistettava. Jos yhdellakaan
-    # lahteella ei ole hintaa, jaa None.
+    # viiteostohinta: vahvin lahde jolla on hinta voittaa. Tasapisteissa
+    # ratkaisee SOURCES-jarjestys, jotta tulos on toistettava.
     reference_price = None
     best_price_score = None
     for name in SOURCES:
@@ -819,10 +803,8 @@ def build_candidates(
     for i, candidate in enumerate(candidates, start=1):
         candidate["rank"] = i
 
-    # jatkoon: vahintaan CANDIDATE_THRESHOLD pistetta, korkeintaan MAX_SELECTED
-    # kpl parhaasta paasta. Lista on jo pistejarjestyksessa, joten kynnyksen
-    # ylittavat ehdokkaat muodostavat aina listan alun - riittaa laskea
-    # kuinka moni ylittaa kynnyksen ja rajata se MAX_SELECTED-maaraan.
+    # Lista on pistejarjestyksessa, joten kynnyksen ylittavat ovat aina
+    # listan alku - riittaa laskea niiden maara.
     above_threshold = sum(1 for e in candidates if e["score"] >= CANDIDATE_THRESHOLD)
     advanced_count = min(above_threshold, MAX_SELECTED)
     for i, candidate in enumerate(candidates):
@@ -836,22 +818,13 @@ def select_followed_symbols(
     candidates: list[dict],
     skip_symbols: list[str],
 ) -> list[tuple[str, dict[str, str]]]:
-    """Valitsee jäähyllä olevista symboleista seurantaan otettavat (vaihe 3e).
+    """Valitsee jäähyllä olevista symboleista seurantaan otettavat.
 
-    Palauttaa [(symboli, {"until", "sold_on"}), ...] symbolijärjestyksessä,
-    jotta tulos on toistettava. Pois jätetään omistetut symbolit
-    (skip_symbols - takaisinostettu symboli voi olla sekä omistettu että
-    päivämäärällisesti jäähyllä) ja tämän ajon jatkoon päässeet
-    FMP-ehdokkaat, jotta Agentti 2 ei saa samaa symbolia kahdesti. Jatkoon
-    pääsemätön FMP-ehdokas saa silti seurantarivin: seurannan tarkoitus on
-    tarkistaa trendi riippumatta FMP:stä.
-
-    Seuranta-aika on tarkoituksella sama kuin jäähyn aika, ei oma vakionsa.
-    Jos seuranta jatkuisi jäähyn jälkeen, seurattava tarjottaisiin
-    ehdokkaaksi ilman jäähyä ja se voitaisiin ostaa pelkkien pisteiden
-    perusteella, vaikka nopea EMA olisi yhä hitaan alla. Kun seuranta =
-    jäähy, seurattava voidaan ostaa vain jos Agentti 3:n jäähyn ohitus
-    toteaa trendin palanneen.
+    Palauttaa [(symboli, {"until", "sold_on"}), ...] symbolijärjestyksessä.
+    Pois jätetään omistetut (takaisinostettu voi olla myös jäähyllä) ja tämän
+    ajon jatkoon päässeet, jottei Agentti 2 saa samaa symbolia kahdesti.
+    Seuranta-aika on sama kuin jäähy: muuten seurattava voitaisiin jäähyn
+    jälkeen ostaa pelkillä pisteillä, vaikka trendi ei olisi palannut.
     """
     skip = set(skip_symbols or [])
     advanced = {c["symbol"] for c in candidates if c.get("advanced") == 1}
@@ -957,15 +930,10 @@ def _run_normal(run_id: str, run_type: str, db_path) -> str:
             db_path=db_path,
         )
 
-    # Myytyjen seuranta (vaihe 3e): jaahylla olevat symbolit menevat jatkoon
-    # FMP-ehdokkaiden rinnalla, jotta Agentti 2 laskee niiden EMA-tilan ja
-    # Agentti 3 voi todeta onko trendi palannut. Ilman tata jaahyn ohitus
-    # ei kaytannossa koskaan laukeaisi: myydysta osakkeesta ei yleensa tule
-    # uutta FMP-uutista. Seurattavat eivat laske MAX_SELECTED:iin - suurin
-    # osa hylataan jaahyn takia, joten ne veisivat paikkoja uusilta
-    # loydoilta turhaan. score ja rank jaavat Noneksi kuten tarkistusajon
-    # "positio"-riveilla: seurattavaa ei valita pisteilla vaan jaahyn
-    # perusteella.
+    # Myytyjen seuranta: jaahylla olevat menevat jatkoon, jotta Agentti 3
+    # voi todeta onko trendi palannut - myydysta osakkeesta ei yleensa tule
+    # uutta FMP-uutista. Eivat laske MAX_SELECTED:iin, koska suurin osa
+    # hylataan jaahyn takia ja ne veisivat paikkoja uusilta loydoilta.
     cooldowns = tietokanta.get_cooldown_symbols(
         REPURCHASE_COOLDOWN_DAYS, date.today(), db_path=db_path
     )
