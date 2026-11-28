@@ -37,12 +37,14 @@ $Kirjautuessa.Delay = "PT2M"
 
 # StartWhenAvailable: jos kone oli kiinni klo 10, ajo kaynnistyy kun kone
 # avataan. Akkuvirralla ajetaan, koska ajo tehdaan vain kun konetta kaytetaan.
-# Parallel: auki unohtunut ikkuna ei esta seuraavan paivan ajoa (ajolukko
-# estaa silti kaksi samanaikaista ajoa). 12 h: unohtunut ikkuna suljetaan.
+# IgnoreNew: jos ajastettu ikkuna on jo auki, Windows ei kaynnista toista.
+# 17.11. kirjautumisen ja myohastyneen ajon kaynnistykset osuivat paallekkain,
+# eika toinen ikkuna paassyt kirjoittamaan lokiin. Auki unohtunut ikkuna ei
+# esta seuraavan paivan ajoa, koska 12 h aikaraja sulkee sen.
 # Ei heratyslippua: kone ei saa koskaan herata itsestaan.
 $Asetukset = New-ScheduledTaskSettingsSet -StartWhenAvailable `
     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances Parallel -ExecutionTimeLimit (New-TimeSpan -Hours 12)
+    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 12)
 
 # Interactive: vain kun kayttaja on kirjautuneena, ikkuna nakyy, salasanaa ei
 # tallenneta. Limited: ei jarjestelmanvalvojan oikeuksia.

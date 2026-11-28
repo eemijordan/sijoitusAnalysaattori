@@ -80,7 +80,7 @@ uudelleen** — se korvaa saman tehtävän.
 | akkuvirta | sallittu | oletuksena Windows ohittaisi ajon akkuvirralla hiljaa |
 | `-LogonType Interactive` | – | vain kun käyttäjä on kirjautuneena, ikkuna näkyy, salasanaa ei tallenneta |
 | `-RunLevel Limited` | – | ei järjestelmänvalvojan oikeuksia |
-| `-MultipleInstances Parallel` | – | auki unohtunut ikkuna ei estä seuraavan päivän ajoa; ajolukko estää silti kaksi samanaikaista ajoa |
+| `-MultipleInstances IgnoreNew` | – | jos ajastettu ikkuna on jo auki, Windows ei käynnistä toista. 17.11. kirjautumisen ja myöhästyneen ajon käynnistykset osuivat päällekkäin, eikä toinen ikkuna päässyt kirjoittamaan lokiin. Auki unohtunut ikkuna ei estä seuraavan päivän ajoa, koska 12 h aikaraja sulkee sen |
 | `-ExecutionTimeLimit` | 12 h | unohtunut ikkuna suljetaan |
 
 Toiminnon argumentissa on `-ExecutionPolicy Bypass` kuten `.cmd`-

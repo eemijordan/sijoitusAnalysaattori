@@ -41,6 +41,15 @@ def test_asennus_ajaa_myos_kirjautumisen_jalkeen():
     assert "-WakeToRun" not in teksti
 
 
+def test_asennus_ei_kaynnista_toista_ikkunaa_paallekkain():
+    # 17.11.: kirjautumisen ja myohastyneen ajon kaynnistykset osuivat
+    # paallekkain, eika toinen ikkuna paassyt kirjoittamaan lokiin.
+    teksti = _lue("ajastus_asenna.ps1")
+
+    assert "-MultipleInstances IgnoreNew" in teksti
+    assert "-MultipleInstances Parallel" not in teksti
+
+
 def test_asennuksen_paivat_ja_kellonaika_tasmaavat_ajastukseen():
     teksti = _lue("ajastus_asenna.ps1")
     paivat = ", ".join(_PAIVAT[paiva] for paiva in sorted(REVIEW_WEEKDAYS))
