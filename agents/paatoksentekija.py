@@ -18,6 +18,9 @@ from core.asetukset import (
 
 _loki = loki.get_logger(__name__)
 
+# Ehdon 8 perustelu. _run_normal() tunnistaa ostorajan osuman tasta.
+_BUY_LIMIT_REASON = f"MAX_BUYS_PER_RUN {MAX_BUYS_PER_RUN} taynna tassa ajossa"
+
 
 def _check_cooldown_bypass(score: dict, cooldown: dict) -> tuple[bool, str]:
     """Päättää, ohittaako nousutrendin paluu jäähyn.
@@ -147,10 +150,7 @@ def decide_buy(score: dict, candidate: dict | None, state: dict) -> tuple[str, s
 
     # 8. ostoraja per ajo. Vain onnistunut osto kuluttaa kiintiota.
     if state["buys_this_run"] >= MAX_BUYS_PER_RUN:
-        return (
-            "hylatty",
-            f"MAX_BUYS_PER_RUN {MAX_BUYS_PER_RUN} taynna tassa ajossa",
-        )
+        return "hylatty", _BUY_LIMIT_REASON
 
     rationale = (
         f"risk_reward_pisteet {rr} >= RR_THRESHOLD {RR_THRESHOLD}; "
@@ -424,7 +424,7 @@ def _run_normal(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) 
             state["buys_this_run"] += 1
             purchases += 1
         else:
-            if "MAX_BUYS_PER_RUN" in rationale:
+            if rationale == _BUY_LIMIT_REASON:
                 buy_limit_hit = True
             rejected += 1
 

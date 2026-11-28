@@ -145,28 +145,33 @@ def run_review(db_path=tietokanta.DEFAULT_DB_PATH) -> str:
     return _run_agents("tarkistus", db_path=db_path)
 
 
-def main(argv: list[str]) -> int:
-    """Ajaa argumentin mukaisen ajon ja palauttaa paluukoodin.
+def run_with_exit_code(run_type: str) -> tuple[int, str | None]:
+    """Ajaa ajon ja palauttaa (paluukoodi, run_id tai None).
 
     0 valmis, 1 kaatui, 2 data ei valmis, 3 toinen ajo käynnissä. 2 ja 3
     ovat kieltäytymisiä, eivät kaatumisia, ja näkymä näyttää ne neutraalisti.
+    Syy tulostetaan API-avaimet peitettyinä.
     """
-    run_type = argv[0] if argv else "normaali"
     run = run_review if run_type == "tarkistus" else run_normal
     # Aliluokat (DataNotReadyError, RunLockedError) ennen yleista
     # RuntimeError-haaraa.
     try:
-        run()
+        return 0, run()
     except DataNotReadyError as error:
         print(f"DATA EI VALMIS: {mask_secrets(str(error))}")
-        return 2
+        return 2, None
     except RunLockedError as error:
         print(f"TOINEN AJO KAYNNISSA: {mask_secrets(str(error))}")
-        return 3
+        return 3, None
     except RuntimeError as error:
         print(f"VIRHE: {mask_secrets(str(error))}")
-        return 1
-    return 0
+        return 1, None
+
+
+def main(argv: list[str]) -> int:
+    """Ajaa argumentin mukaisen ajon ja palauttaa sen paluukoodin."""
+    exit_code, _ = run_with_exit_code(argv[0] if argv else "normaali")
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -143,6 +144,59 @@ def open_connection(db_path=DEFAULT_DB_PATH):
     return connection
 
 
+@contextmanager
+def _connect(db_path):
+    """Avaa yhteyden yhtenä transaktiona ja sulkee sen aina.
+
+    Onnistuessa muutokset commitoidaan, poikkeuksessa ne perutaan.
+    """
+    connection = open_connection(db_path)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def _query_all(db_path, sql: str, params=()) -> list[dict]:
+    with _connect(db_path) as connection:
+        return [dict(row) for row in connection.execute(sql, params)]
+
+
+def _query_one(db_path, sql: str, params=()) -> dict | None:
+    with _connect(db_path) as connection:
+        row = connection.execute(sql, params).fetchone()
+    return dict(row) if row is not None else None
+
+
+def _insert(connection, table: str, values: dict) -> int:
+    """Lisää rivin ja palauttaa sen id:n. Taulu ja sarakkeet tulevat koodista."""
+    columns = ", ".join(values)
+    placeholders = ", ".join("?" for _ in values)
+    cursor = connection.execute(
+        f"INSERT INTO {table} ({columns}) VALUES ({placeholders})",
+        tuple(values.values()),
+    )
+    return cursor.lastrowid
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _read_cash(connection) -> float:
+    row = connection.execute("SELECT cash FROM portfolio WHERE id = 1").fetchone()
+    if row is None:
+        raise RuntimeError("portfolio-taulu on tyhjä - aja init_database() ensin")
+    return row["cash"]
+
+
+def _write_cash(connection, balance: float, now: str) -> None:
+    connection.execute(
+        "UPDATE portfolio SET cash = ?, updated_at = ? WHERE id = 1", (balance, now)
+    )
+
+
 def _schema_columns() -> dict[str, list[sqlite3.Row]]:
     """Palauttaa skeeman taulut ja sarakkeet suoraan SQLiteltä luettuna.
 
@@ -216,28 +270,24 @@ def init_database(db_path=DEFAULT_DB_PATH) -> list[str]:
     Turvallinen ajaa useaan kertaan. Palauttaa lisättyjen sarakkeiden listan;
     tämä moduuli ei lokita, joten kutsuja lokittaa sen.
     """
-    connection = open_connection(db_path)
-    try:
+    with _connect(db_path) as connection:
         connection.executescript(SCHEMA)
         added_columns = _migrate_missing_columns(connection)
 
         row_count = connection.execute("SELECT COUNT(*) FROM portfolio").fetchone()[0]
         if row_count == 0:
-            connection.execute(
-                "INSERT INTO portfolio "
-                "(id, initial_capital, cash, currency, updated_at) "
-                "VALUES (1, ?, ?, ?, ?)",
-                (
-                    INITIAL_CAPITAL,
-                    INITIAL_CAPITAL,
-                    "USD",
-                    datetime.now().isoformat(timespec="seconds"),
-                ),
+            _insert(
+                connection,
+                "portfolio",
+                {
+                    "id": 1,
+                    "initial_capital": INITIAL_CAPITAL,
+                    "cash": INITIAL_CAPITAL,
+                    "currency": "USD",
+                    "updated_at": _now(),
+                },
             )
-        connection.commit()
-        return added_columns
-    finally:
-        connection.close()
+    return added_columns
 
 
 def new_run_id() -> str:
@@ -247,14 +297,8 @@ def new_run_id() -> str:
 
 def get_cash(db_path=DEFAULT_DB_PATH) -> float:
     """Palauttaa portfolion käteissaldon."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute("SELECT cash FROM portfolio WHERE id = 1").fetchone()
-        if row is None:
-            raise RuntimeError("portfolio-taulu on tyhjä - aja init_database() ensin")
-        return row["cash"]
-    finally:
-        connection.close()
+    with _connect(db_path) as connection:
+        return _read_cash(connection)
 
 
 def adjust_cash(delta: float, db_path=DEFAULT_DB_PATH) -> float:
@@ -262,52 +306,30 @@ def adjust_cash(delta: float, db_path=DEFAULT_DB_PATH) -> float:
 
     Nostaa ValueErrorin jos saldo menisi negatiiviseksi.
     """
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute("SELECT cash FROM portfolio WHERE id = 1").fetchone()
-        if row is None:
-            raise RuntimeError("portfolio-taulu on tyhjä - aja init_database() ensin")
-
-        new_balance = row["cash"] + delta
+    with _connect(db_path) as connection:
+        cash = _read_cash(connection)
+        new_balance = cash + delta
         if new_balance < 0:
             raise ValueError(
-                f"cash menisi negatiiviseksi: {row['cash']} + {delta} = {new_balance}"
+                f"cash menisi negatiiviseksi: {cash} + {delta} = {new_balance}"
             )
-
-        connection.execute(
-            "UPDATE portfolio SET cash = ?, updated_at = ? WHERE id = 1",
-            (new_balance, datetime.now().isoformat(timespec="seconds")),
-        )
-        connection.commit()
-        return new_balance
-    finally:
-        connection.close()
+        _write_cash(connection, new_balance, _now())
+    return new_balance
 
 
 def get_open_positions(db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa kaikki tilassa 'aktiivinen' olevat positiot."""
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM positions WHERE status = 'aktiivinen'"
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(db_path, "SELECT * FROM positions WHERE status = 'aktiivinen'")
 
 
 def has_open_position(symbol: str, db_path=DEFAULT_DB_PATH) -> bool:
     """Kertoo onko symbolilla jo aktiivinen positio."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            "SELECT 1 FROM positions WHERE symbol = ? AND status = 'aktiivinen' "
-            "LIMIT 1",
-            (symbol,),
-        ).fetchone()
-        return row is not None
-    finally:
-        connection.close()
+    row = _query_one(
+        db_path,
+        "SELECT 1 FROM positions WHERE symbol = ? AND status = 'aktiivinen' LIMIT 1",
+        (symbol,),
+    )
+    return row is not None
 
 
 def get_cooldown_symbols(
@@ -320,18 +342,15 @@ def get_cooldown_symbols(
     jottei se rikkoudu hiljaa jos jaahyn laskentaa muutetaan. Vain symbolin
     viimeisin sell_date ratkaisee.
     """
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            """
-            SELECT symbol, MAX(sell_date) AS viimeisin_myynti
-            FROM positions
-            WHERE sell_date IS NOT NULL
-            GROUP BY symbol
-            """
-        ).fetchall()
-    finally:
-        connection.close()
+    rows = _query_all(
+        db_path,
+        """
+        SELECT symbol, MAX(sell_date) AS viimeisin_myynti
+        FROM positions
+        WHERE sell_date IS NOT NULL
+        GROUP BY symbol
+        """,
+    )
 
     cooldowns: dict[str, dict[str, str]] = {}
     for row in rows:
@@ -352,60 +371,42 @@ def insert_candidate(
     source: str,
     reason: str | None = None,
     score: float | None = None,
-    reason_is_valid: bool | None = None,
-    reason_note: str | None = None,
     reference_price: float | None = None,
     rank: int | None = None,
     advanced: int = 0,
     db_path=DEFAULT_DB_PATH,
 ) -> int:
-    """Lisää rivin trend_candidates-tauluun ja palauttaa sen id:n."""
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO trend_candidates (
-                run_id, run_type, symbol, source, reason, score, reason_is_valid,
-                reason_note, reference_price, rank, advanced, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                run_id,
-                run_type,
-                symbol,
-                source,
-                reason,
-                score,
-                None if reason_is_valid is None else int(reason_is_valid),
-                reason_note,
-                reference_price,
-                rank,
-                int(advanced),
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+    """Lisää rivin trend_candidates-tauluun ja palauttaa sen id:n.
+
+    Sarakkeet reason_is_valid ja reason_note jäävät tyhjiksi: niitä ei täytetä.
+    """
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "trend_candidates",
+            {
+                "run_id": run_id,
+                "run_type": run_type,
+                "symbol": symbol,
+                "source": source,
+                "reason": reason,
+                "score": score,
+                "reference_price": reference_price,
+                "rank": rank,
+                "advanced": int(advanced),
+                "created_at": _now(),
+            },
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def get_candidates(
     run_id: str, advanced_only: bool = True, db_path=DEFAULT_DB_PATH
 ) -> list[dict]:
     """Palauttaa ajon ehdokkaat, oletuksena vain jatkoon menneet (advanced=1)."""
-    connection = open_connection(db_path)
-    try:
-        query = "SELECT * FROM trend_candidates WHERE run_id = ?"
-        params = [run_id]
-        if advanced_only:
-            query += " AND advanced = 1"
-        query += " ORDER BY id"
-
-        rows = connection.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    query = "SELECT * FROM trend_candidates WHERE run_id = ?"
+    if advanced_only:
+        query += " AND advanced = 1"
+    return _query_all(db_path, query + " ORDER BY id", (run_id,))
 
 
 # stop_source-sarakkeella ei ole CHECK-ehtoa, koska _migrate_missing_columns()
@@ -438,39 +439,28 @@ def insert_score(
     if stop_source is not None and stop_source not in _VALID_STOP_SOURCES:
         raise ValueError(f"tuntematon stop_source: {stop_source!r}")
 
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO technical_scores (
-                run_id, run_type, symbol, risk_reward_score, price,
-                indicators_json, rationale, stop_loss, stop_source,
-                target_price, rr_ratio, ema_fast, ema_slow, ema_cross_date,
-                created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                run_id,
-                run_type,
-                symbol,
-                risk_reward_score,
-                price,
-                indicators_json,
-                rationale,
-                stop_loss,
-                stop_source,
-                target_price,
-                rr_ratio,
-                ema_fast,
-                ema_slow,
-                ema_cross_date,
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "technical_scores",
+            {
+                "run_id": run_id,
+                "run_type": run_type,
+                "symbol": symbol,
+                "risk_reward_score": risk_reward_score,
+                "price": price,
+                "indicators_json": indicators_json,
+                "rationale": rationale,
+                "stop_loss": stop_loss,
+                "stop_source": stop_source,
+                "target_price": target_price,
+                "rr_ratio": rr_ratio,
+                "ema_fast": ema_fast,
+                "ema_slow": ema_slow,
+                "ema_cross_date": ema_cross_date,
+                "created_at": _now(),
+            },
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def get_latest_score_for_symbol(symbol: str, db_path=DEFAULT_DB_PATH) -> dict | None:
@@ -478,28 +468,20 @@ def get_latest_score_for_symbol(symbol: str, db_path=DEFAULT_DB_PATH) -> dict | 
 
     Agentti 4:n varahinta, kun symbolilla ei ole tuoretta pisteytysta.
     """
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            "SELECT * FROM technical_scores WHERE symbol = ? ORDER BY id DESC LIMIT 1",
-            (symbol,),
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        connection.close()
+    return _query_one(
+        db_path,
+        "SELECT * FROM technical_scores WHERE symbol = ? ORDER BY id DESC LIMIT 1",
+        (symbol,),
+    )
 
 
 def get_scores(run_id: str, db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa ajon kaikki tekniset pisteytykset."""
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM technical_scores WHERE run_id = ? ORDER BY id",
-            (run_id,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(
+        db_path,
+        "SELECT * FROM technical_scores WHERE run_id = ? ORDER BY id",
+        (run_id,),
+    )
 
 
 def insert_decision(
@@ -511,28 +493,19 @@ def insert_decision(
     db_path=DEFAULT_DB_PATH,
 ) -> int:
     """Lisää rivin decisions-tauluun ja palauttaa sen id:n."""
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO decisions (
-                run_id, run_type, symbol, decision, rationale, created_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                run_id,
-                run_type,
-                symbol,
-                decision,
-                rationale,
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "decisions",
+            {
+                "run_id": run_id,
+                "run_type": run_type,
+                "symbol": symbol,
+                "decision": decision,
+                "rationale": rationale,
+                "created_at": _now(),
+            },
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def open_position(
@@ -552,54 +525,32 @@ def open_position(
     if buy_price <= 0:
         raise ValueError(f"buy_price on oltava positiivinen, saatiin {buy_price}")
 
-    quantity = stake_usd / buy_price
-    now = datetime.now().isoformat(timespec="seconds")
-
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO positions (
-                symbol, status, buy_price, quantity, stake_usd, stop_loss,
-                target_price, buy_date, buy_run_id
-            ) VALUES (?, 'aktiivinen', ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                symbol,
-                buy_price,
-                quantity,
-                stake_usd,
-                stop_loss,
-                target_price,
-                now,
-                buy_run_id,
-            ),
+    now = _now()
+    with _connect(db_path) as connection:
+        position_id = _insert(
+            connection,
+            "positions",
+            {
+                "symbol": symbol,
+                "status": "aktiivinen",
+                "buy_price": buy_price,
+                "quantity": stake_usd / buy_price,
+                "stake_usd": stake_usd,
+                "stop_loss": stop_loss,
+                "target_price": target_price,
+                "buy_date": now,
+                "buy_run_id": buy_run_id,
+            },
         )
-        position_id = cursor.lastrowid
 
-        row = connection.execute("SELECT cash FROM portfolio WHERE id = 1").fetchone()
-        if row is None:
-            raise RuntimeError("portfolio-taulu on tyhjä - aja init_database() ensin")
-
-        new_balance = row["cash"] - stake_usd
+        cash = _read_cash(connection)
+        new_balance = cash - stake_usd
         if new_balance < 0:
             raise ValueError(
-                f"cash menisi negatiiviseksi: {row['cash']} - {stake_usd} "
-                f"= {new_balance}"
+                f"cash menisi negatiiviseksi: {cash} - {stake_usd} = {new_balance}"
             )
-
-        connection.execute(
-            "UPDATE portfolio SET cash = ?, updated_at = ? WHERE id = 1",
-            (new_balance, now),
-        )
-
-        connection.commit()
-        return position_id
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
+        _write_cash(connection, new_balance, now)
+    return position_id
 
 
 def close_position(
@@ -615,10 +566,8 @@ def close_position(
     if sell_price <= 0:
         raise ValueError(f"sell_price on oltava positiivinen, saatiin {sell_price}")
 
-    now = datetime.now().isoformat(timespec="seconds")
-
-    connection = open_connection(db_path)
-    try:
+    now = _now()
+    with _connect(db_path) as connection:
         row = connection.execute(
             "SELECT * FROM positions WHERE symbol = ? AND status = 'aktiivinen'",
             (symbol,),
@@ -639,51 +588,28 @@ def close_position(
             """,
             (sell_price, now, sell_run_id, pnl_usd, pnl_pct, now, row["id"]),
         )
+        _write_cash(connection, _read_cash(connection) + proceeds, now)
 
-        cash_row = connection.execute(
-            "SELECT cash FROM portfolio WHERE id = 1"
-        ).fetchone()
-        if cash_row is None:
-            raise RuntimeError("portfolio-taulu on tyhjä - aja init_database() ensin")
-
-        new_balance = cash_row["cash"] + proceeds
-        connection.execute(
-            "UPDATE portfolio SET cash = ?, updated_at = ? WHERE id = 1",
-            (new_balance, now),
-        )
-
-        connection.commit()
-
-        closed = dict(row)
-        closed.update(
-            status="suljettu",
-            sell_price=sell_price,
-            sell_date=now,
-            sell_run_id=sell_run_id,
-            pnl_usd=pnl_usd,
-            pnl_pct=pnl_pct,
-            last_checked=now,
-        )
-        return closed
-    except Exception:
-        connection.rollback()
-        raise
-    finally:
-        connection.close()
+    return {
+        **dict(row),
+        "status": "suljettu",
+        "sell_price": sell_price,
+        "sell_date": now,
+        "sell_run_id": sell_run_id,
+        "pnl_usd": pnl_usd,
+        "pnl_pct": pnl_pct,
+        "last_checked": now,
+    }
 
 
 def update_last_checked(symbol: str, db_path=DEFAULT_DB_PATH) -> None:
     """Päivittää aktiivisen position last_checked-aikaleiman nykyhetkeen."""
-    connection = open_connection(db_path)
-    try:
+    with _connect(db_path) as connection:
         connection.execute(
             "UPDATE positions SET last_checked = ? "
             "WHERE symbol = ? AND status = 'aktiivinen'",
-            (datetime.now().isoformat(timespec="seconds"), symbol),
+            (_now(), symbol),
         )
-        connection.commit()
-    finally:
-        connection.close()
 
 
 def _write_run_metadata(run_id: str, db_path=DEFAULT_DB_PATH) -> None:
@@ -712,27 +638,20 @@ def start_run(
 
     Kirjoittaa myös arkistoon metatiedoston (ks. _write_run_metadata).
     """
-    connection = open_connection(db_path)
-    try:
-        connection.execute(
-            """
-            INSERT INTO runs (
-                run_id, run_type, started_at, status, settings_json,
-                model_version, git_commit
-            ) VALUES (?, ?, ?, 'kesken', ?, ?, ?)
-            """,
-            (
-                run_id,
-                run_type,
-                datetime.now().isoformat(timespec="seconds"),
-                settings_json,
-                model_version,
-                git_commit,
-            ),
+    with _connect(db_path) as connection:
+        _insert(
+            connection,
+            "runs",
+            {
+                "run_id": run_id,
+                "run_type": run_type,
+                "started_at": _now(),
+                "status": "kesken",
+                "settings_json": settings_json,
+                "model_version": model_version,
+                "git_commit": git_commit,
+            },
         )
-        connection.commit()
-    finally:
-        connection.close()
 
     _write_run_metadata(run_id, db_path=db_path)
 
@@ -749,20 +668,11 @@ def finish_run(
     Virheteksti peitetään (mask_secrets) ennen tallennusta: se päätyy
     _ajo.json:in kautta arkistoon, joka committataan julkiseen repoon.
     """
-    connection = open_connection(db_path)
-    try:
+    with _connect(db_path) as connection:
         connection.execute(
             "UPDATE runs SET finished_at = ?, status = ?, error = ? WHERE run_id = ?",
-            (
-                datetime.now().isoformat(timespec="seconds"),
-                status,
-                mask_secrets(error),
-                run_id,
-            ),
+            (_now(), status, mask_secrets(error), run_id),
         )
-        connection.commit()
-    finally:
-        connection.close()
 
     _write_run_metadata(run_id, db_path=db_path)
 
@@ -774,9 +684,7 @@ def mark_stale_runs_interrupted(db_path=DEFAULT_DB_PATH) -> int:
     'kesken'-ajot, joten kutsujan on pidettävä ajolukkoa ja ajettava tämä
     ennen start_run():ia.
     """
-    now = datetime.now().isoformat(timespec="seconds")
-    connection = open_connection(db_path)
-    try:
+    with _connect(db_path) as connection:
         cursor = connection.execute(
             """
             UPDATE runs
@@ -784,12 +692,9 @@ def mark_stale_runs_interrupted(db_path=DEFAULT_DB_PATH) -> int:
                 error = 'ajo ei paattynyt (prosessi katkesi)'
             WHERE status = 'kesken'
             """,
-            (now,),
+            (_now(),),
         )
-        connection.commit()
         return cursor.rowcount
-    finally:
-        connection.close()
 
 
 def get_recent_runs(limit: int = 20, db_path=DEFAULT_DB_PATH) -> list[dict]:
@@ -797,14 +702,9 @@ def get_recent_runs(limit: int = 20, db_path=DEFAULT_DB_PATH) -> list[dict]:
 
     run_id on aikaleimapohjainen, joten merkkijonojarjestys riittaa.
     """
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM runs ORDER BY run_id DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(
+        db_path, "SELECT * FROM runs ORDER BY run_id DESC LIMIT ?", (limit,)
+    )
 
 
 def get_completed_run_types(day: str, db_path=DEFAULT_DB_PATH) -> set[str]:
@@ -813,34 +713,27 @@ def get_completed_run_types(day: str, db_path=DEFAULT_DB_PATH) -> set[str]:
     day on muotoa YYYY-MM-DD paikallista aikaa, kuten start_run() kirjaa
     started_at:n.
     """
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            """
-            SELECT DISTINCT run_type FROM runs
-            WHERE status = 'valmis' AND substr(started_at, 1, 10) = ?
-            """,
-            (day,),
-        ).fetchall()
-        return {row["run_type"] for row in rows}
-    finally:
-        connection.close()
+    rows = _query_all(
+        db_path,
+        """
+        SELECT DISTINCT run_type FROM runs
+        WHERE status = 'valmis' AND substr(started_at, 1, 10) = ?
+        """,
+        (day,),
+    )
+    return {row["run_type"] for row in rows}
 
 
 def get_last_completed_run(run_type: str, db_path=DEFAULT_DB_PATH) -> dict | None:
     """Palauttaa annetun ajotyypin viimeisimmän 'valmis'-ajon, tai None."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            """
-            SELECT * FROM runs WHERE status = 'valmis' AND run_type = ?
-            ORDER BY started_at DESC LIMIT 1
-            """,
-            (run_type,),
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        connection.close()
+    return _query_one(
+        db_path,
+        """
+        SELECT * FROM runs WHERE status = 'valmis' AND run_type = ?
+        ORDER BY started_at DESC LIMIT 1
+        """,
+        (run_type,),
+    )
 
 
 def get_latest_scores(
@@ -853,22 +746,19 @@ def get_latest_scores(
     ostokelpoiselta vaikka pisteet olisivat jo romahtaneet.
     """
     cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            """
-            SELECT * FROM technical_scores
-            WHERE created_at >= ?
-            ORDER BY created_at DESC, id DESC
-            """,
-            (cutoff,),
-        ).fetchall()
-    finally:
-        connection.close()
+    rows = _query_all(
+        db_path,
+        """
+        SELECT * FROM technical_scores
+        WHERE created_at >= ?
+        ORDER BY created_at DESC, id DESC
+        """,
+        (cutoff,),
+    )
 
     latest_by_symbol: dict[str, dict] = {}
     for row in rows:
-        latest_by_symbol.setdefault(row["symbol"], dict(row))
+        latest_by_symbol.setdefault(row["symbol"], row)
 
     ranked = sorted(
         latest_by_symbol.values(),
@@ -887,104 +777,72 @@ def get_transactions(db_path=DEFAULT_DB_PATH) -> list[dict]:
     päätösrivi ei pudota tapahtumaa. Saman sekunnin tapahtumat järjestetään
     lajin ja symbolin mukaan, jotta järjestys on toistettava.
     """
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            """
-            SELECT p.buy_date AS time, p.symbol, 'osto' AS kind,
-                   p.buy_price AS price, p.quantity, p.stake_usd AS amount_usd,
-                   NULL AS pnl_usd, NULL AS pnl_pct,
-                   (SELECT d.rationale FROM decisions d
-                    WHERE d.run_id = p.buy_run_id AND d.symbol = p.symbol
-                      AND d.decision = 'osta'
-                    ORDER BY d.id DESC LIMIT 1) AS rationale
-            FROM positions p
-            UNION ALL
-            SELECT p.sell_date, p.symbol, 'myynti', p.sell_price, p.quantity,
-                   p.quantity * p.sell_price, p.pnl_usd, p.pnl_pct,
-                   (SELECT d.rationale FROM decisions d
-                    WHERE d.run_id = p.sell_run_id AND d.symbol = p.symbol
-                      AND d.decision = 'myy'
-                    ORDER BY d.id DESC LIMIT 1)
-            FROM positions p
-            WHERE p.status = 'suljettu'
-            ORDER BY time DESC, kind ASC, symbol ASC
-            """
-        ).fetchall()
-    finally:
-        connection.close()
-    return [dict(row) for row in rows]
+    return _query_all(
+        db_path,
+        """
+        SELECT p.buy_date AS time, p.symbol, 'osto' AS kind,
+               p.buy_price AS price, p.quantity, p.stake_usd AS amount_usd,
+               NULL AS pnl_usd, NULL AS pnl_pct,
+               (SELECT d.rationale FROM decisions d
+                WHERE d.run_id = p.buy_run_id AND d.symbol = p.symbol
+                  AND d.decision = 'osta'
+                ORDER BY d.id DESC LIMIT 1) AS rationale
+        FROM positions p
+        UNION ALL
+        SELECT p.sell_date, p.symbol, 'myynti', p.sell_price, p.quantity,
+               p.quantity * p.sell_price, p.pnl_usd, p.pnl_pct,
+               (SELECT d.rationale FROM decisions d
+                WHERE d.run_id = p.sell_run_id AND d.symbol = p.symbol
+                  AND d.decision = 'myy'
+                ORDER BY d.id DESC LIMIT 1)
+        FROM positions p
+        WHERE p.status = 'suljettu'
+        ORDER BY time DESC, kind ASC, symbol ASC
+        """,
+    )
 
 
 def run_exists(run_id: str, db_path=DEFAULT_DB_PATH) -> bool:
     """Kertoo, onko runs-taulussa jo rivi tällä run_id:llä."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            "SELECT 1 FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        return row is not None
-    finally:
-        connection.close()
+    return (
+        _query_one(db_path, "SELECT 1 FROM runs WHERE run_id = ?", (run_id,))
+        is not None
+    )
 
 
 def get_run(run_id: str, db_path=DEFAULT_DB_PATH) -> dict | None:
     """Palauttaa yhden runs-rivin, tai None jos run_id:tä ei löydy."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            "SELECT * FROM runs WHERE run_id = ?", (run_id,)
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        connection.close()
+    return _query_one(db_path, "SELECT * FROM runs WHERE run_id = ?", (run_id,))
 
 
 def get_decisions(run_id: str, db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa ajon kaikki päätökset."""
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM decisions WHERE run_id = ? ORDER BY id",
-            (run_id,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(
+        db_path, "SELECT * FROM decisions WHERE run_id = ? ORDER BY id", (run_id,)
+    )
 
 
 def insert_market_reference(
     run_id: str, symbol: str, price: float, db_path=DEFAULT_DB_PATH
 ) -> int:
     """Lisää rivin market_reference-tauluun ja palauttaa sen id:n."""
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO market_reference (run_id, symbol, price, created_at)
-            VALUES (?, ?, ?, ?)
-            """,
-            (run_id, symbol, price, datetime.now().isoformat(timespec="seconds")),
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "market_reference",
+            {"run_id": run_id, "symbol": symbol, "price": price, "created_at": _now()},
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def get_market_reference(
     run_id: str, symbol: str, db_path=DEFAULT_DB_PATH
 ) -> dict | None:
     """Palauttaa yhden ajon vertailukurssirivin, tai None jos sitä ei ole."""
-    connection = open_connection(db_path)
-    try:
-        row = connection.execute(
-            "SELECT * FROM market_reference WHERE run_id = ? AND symbol = ?",
-            (run_id, symbol),
-        ).fetchone()
-        return dict(row) if row is not None else None
-    finally:
-        connection.close()
+    return _query_one(
+        db_path,
+        "SELECT * FROM market_reference WHERE run_id = ? AND symbol = ?",
+        (run_id, symbol),
+    )
 
 
 def insert_snapshot(
@@ -1004,43 +862,27 @@ def insert_snapshot(
     tallennetaan silti. holdings_return_pct on None kun positioita ei ole,
     koska 0 nayttaisi valheellisesti tasaiselta tuotolta.
     """
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO portfolio_snapshots (
-                run_id, snapshot_date, cash, positions_value, total_value,
-                benchmark_symbol, benchmark_price, holdings_return_pct, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                run_id,
-                snapshot_date,
-                cash,
-                positions_value,
-                total_value,
-                benchmark_symbol,
-                benchmark_price,
-                holdings_return_pct,
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "portfolio_snapshots",
+            {
+                "run_id": run_id,
+                "snapshot_date": snapshot_date,
+                "cash": cash,
+                "positions_value": positions_value,
+                "total_value": total_value,
+                "benchmark_symbol": benchmark_symbol,
+                "benchmark_price": benchmark_price,
+                "holdings_return_pct": holdings_return_pct,
+                "created_at": _now(),
+            },
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def get_snapshots(db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa kaikki tilannekuvat aikajarjestyksessa (id:n mukaan)."""
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM portfolio_snapshots ORDER BY id"
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(db_path, "SELECT * FROM portfolio_snapshots ORDER BY id")
 
 
 def insert_skip(
@@ -1056,35 +898,22 @@ def insert_skip(
     katoavaa, kanta ei. reason peitetään (mask_secrets): verkkovirheen teksti
     voi sisältää API-avaimen URL:ssa.
     """
-    connection = open_connection(db_path)
-    try:
-        cursor = connection.execute(
-            """
-            INSERT INTO skipped_symbols (run_id, symbol, stage, reason, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (
-                run_id,
-                symbol,
-                stage,
-                mask_secrets(reason),
-                datetime.now().isoformat(timespec="seconds"),
-            ),
+    with _connect(db_path) as connection:
+        return _insert(
+            connection,
+            "skipped_symbols",
+            {
+                "run_id": run_id,
+                "symbol": symbol,
+                "stage": stage,
+                "reason": mask_secrets(reason),
+                "created_at": _now(),
+            },
         )
-        connection.commit()
-        return cursor.lastrowid
-    finally:
-        connection.close()
 
 
 def get_skips(run_id: str, db_path=DEFAULT_DB_PATH) -> list[dict]:
     """Palauttaa ajon kaikki ohitetut symbolit."""
-    connection = open_connection(db_path)
-    try:
-        rows = connection.execute(
-            "SELECT * FROM skipped_symbols WHERE run_id = ? ORDER BY id",
-            (run_id,),
-        ).fetchall()
-        return [dict(row) for row in rows]
-    finally:
-        connection.close()
+    return _query_all(
+        db_path, "SELECT * FROM skipped_symbols WHERE run_id = ? ORDER BY id", (run_id,)
+    )

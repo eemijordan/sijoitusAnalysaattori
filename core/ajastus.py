@@ -20,8 +20,6 @@ from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from core import orkestroija, porssiaika, tietokanta
-from core.ajolukko import RunLockedError
-from core.loki import mask_secrets
 
 SCHEDULED_TIME = time(10, 0)  # Suomen aikaa
 REVIEW_WEEKDAYS = frozenset({1, 2, 3, 4, 5})  # ti-la; date.weekday(): ma = 0
@@ -117,20 +115,9 @@ def main(argv: list[str]) -> int:
         return 0
 
     for run_type in run_types:
-        run = orkestroija.run_review
-        if run_type == "normaali":
-            run = orkestroija.run_normal
-        try:
-            run_id = run()
-        except orkestroija.DataNotReadyError as error:
-            print(f"DATA EI VALMIS: {mask_secrets(str(error))}")
-            return 2
-        except RunLockedError as error:
-            print(f"TOINEN AJO KAYNNISSA: {mask_secrets(str(error))}")
-            return 3
-        except RuntimeError as error:
-            print(f"VIRHE: {mask_secrets(str(error))}")
-            return 1
+        exit_code, run_id = orkestroija.run_with_exit_code(run_type)
+        if exit_code != 0:
+            return exit_code
         print(f"{run_type}: valmis (ajo {run_id})")
     return 0
 

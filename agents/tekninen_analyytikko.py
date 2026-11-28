@@ -101,6 +101,13 @@ def _get_with_retry(url: str, params: dict) -> requests.Response:
             raise
 
 
+def _json_or_none(response: requests.Response):
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
 def _fetch_twelvedata_json(url: str, params: dict) -> dict:
     """Tekee GET-kutsun ja odottaa SYNC_SECONDS sen jälkeen.
 
@@ -110,32 +117,19 @@ def _fetch_twelvedata_json(url: str, params: dict) -> dict:
     HTTP-kutsu epäonnistuu muuten.
     """
     response = _get_with_retry(url, params)
-    try:
-        data = response.json()
-    except ValueError:
-        data = None
-
+    data = _json_or_none(response)
     if _is_rate_limit_error(response, data):
         _loki.warning(
             f"Twelve Data 429 (minuuttiraja), odotetaan {LIMIT_WAIT_SECONDS}s ja "
             f"yritetaan uudelleen: {url}"
         )
         time.sleep(LIMIT_WAIT_SECONDS)
-
         response = _get_with_retry(url, params)
-        try:
-            data = response.json()
-        except ValueError:
-            data = None
-        time.sleep(SYNC_SECONDS)
-
-        if _is_rate_limit_error(response, data):
-            raise RuntimeError("Twelve Data 429-raja tuli vastaan kahdesti perakkain")
-
-        response.raise_for_status()
-        return data
+        data = _json_or_none(response)
 
     time.sleep(SYNC_SECONDS)
+    if _is_rate_limit_error(response, data):
+        raise RuntimeError("Twelve Data 429-raja tuli vastaan kahdesti perakkain")
     response.raise_for_status()
     return data
 
@@ -463,29 +457,26 @@ def fetch_rsi(symbol: str) -> float | None:
     return _extract_indicator_value(data, "rsi")
 
 
-def _build_rationale(
-    atr_pct,
-    risk_score,
-    sma50,
-    sma200,
-    current_price,
-    trend_score,
-    history_days,
-    position_pct,
-    position_score,
-    rsi,
-    rsi_score,
-    score,
-) -> str:
+def _build_rationale(indicators: dict, score: float) -> str:
     # Osat yhdella desimaalilla. Ne eivat valttamatta summaudu tasmalleen
     # naytettyyn kokonaisuuteen pyoristyksen takia, ja se on hyvaksyttya.
     def points(value: float) -> str:
         return f"({value:.1f} p)".replace(".", ",")
 
+    current_price = indicators["current_price"]
+    sma50 = indicators["sma50"]
+    sma200 = indicators["sma200"]
+    trend_score = indicators["trend_score"]
+    history_days = indicators["history_days"]
+    atr_pct = indicators["atr_pct"]
+    position_pct = indicators["position_pct"]
+    rsi = indicators["rsi"]
+
+    risk_points = points(indicators["risk_score"])
     if atr_pct is not None:
-        atr_text = f"ATR {atr_pct:.1f} %".replace(".", ",") + f" {points(risk_score)}"
+        atr_text = f"ATR {atr_pct:.1f} %".replace(".", ",") + f" {risk_points}"
     else:
-        atr_text = f"ATR puuttuu {points(risk_score)}"
+        atr_text = f"ATR puuttuu {risk_points}"
 
     if sma50 is None:
         trend_text = (
@@ -506,17 +497,17 @@ def _build_rationale(
             f"hinta {price_vs_sma50}, SMA50 {sma50_vs_sma200} {points(trend_score)}"
         )
 
+    position_points = points(indicators["position_score"])
     if position_pct is not None:
-        position_text = f"{position_pct:.0f} % vaihteluvalista {points(position_score)}"
+        position_text = f"{position_pct:.0f} % vaihteluvalista {position_points}"
     else:
-        position_text = (
-            f"52 viikon vaihteluvali ei laskettavissa {points(position_score)}"
-        )
+        position_text = f"52 viikon vaihteluvali ei laskettavissa {position_points}"
 
+    rsi_points = points(indicators["rsi_score"])
     if rsi is not None:
-        rsi_text = f"RSI {rsi:.0f} {points(rsi_score)}"
+        rsi_text = f"RSI {rsi:.0f} {rsi_points}"
     else:
-        rsi_text = f"RSI puuttuu {points(rsi_score)}"
+        rsi_text = f"RSI puuttuu {rsi_points}"
 
     score_text = f"{score:.1f}".replace(".", ",")
     return f"{atr_text}, {trend_text}, {position_text}, {rsi_text} = {score_text}"
@@ -606,22 +597,7 @@ def calculate_score(
         "score_before_clamp": score_before_clamp,
     }
 
-    rationale = _build_rationale(
-        atr_pct,
-        risk_score,
-        sma50,
-        sma200,
-        current_price,
-        trend_score,
-        history_days,
-        position_pct,
-        position_score,
-        rsi,
-        rsi_score,
-        score,
-    )
-
-    return score, indicators, rationale
+    return score, indicators, _build_rationale(indicators, score)
 
 
 def calculate_stop_and_target(
@@ -670,6 +646,27 @@ def calculate_stop_and_target(
             rr_ratio = reward / risk
 
     return stop_loss, stop_source, target_price, rr_ratio
+
+
+def _skip_reason(price_data: dict | None) -> tuple[str, str] | None:
+    """Palauttaa (vaihe, syy), jos symboli ohitetaan ennen pisteytystä, muuten None."""
+    if price_data is None:
+        return "hintadata_puuttuu", "time_series ei palauttanut dataa"
+
+    current_price = price_data["current_price"]
+    if current_price < MIN_SHARE_PRICE:
+        return "hinta_alaraja", (
+            f"MIN_SHARE_PRICE-raja hylkasi (hinta {current_price} "
+            f"USD < {MIN_SHARE_PRICE} USD)"
+        )
+
+    turnover = price_data.get("avg_daily_turnover_usd")
+    if turnover is not None and turnover < MIN_DAILY_TURNOVER:
+        return "vaihto_alaraja", (
+            f"MIN_DAILY_TURNOVER-raja hylkasi (paivavaihto "
+            f"{turnover:,.0f} USD < {MIN_DAILY_TURNOVER:,.0f} USD)"
+        )
+    return None
 
 
 def _fetch_and_store_benchmark(run_id: str, db_path) -> None:
@@ -729,60 +726,30 @@ def run(run_id: str, run_type: str, db_path=tietokanta.DEFAULT_DB_PATH) -> str:
         symbol = candidate["symbol"]
         try:
             price_data = fetch_price_data(symbol)
-            if price_data is None:
-                reason = "time_series ei palauttanut dataa"
-                _loki.warning(f"{symbol}: {reason}, ohitetaan")
-                tietokanta.insert_skip(
-                    run_id=run_id,
-                    symbol=symbol,
-                    stage="hintadata_puuttuu",
-                    reason=reason,
-                    db_path=db_path,
-                )
-                quiet_skipped += 1
-                continue
-
-            if not first_logged:
+            if price_data is not None and not first_logged:
                 _loki.info(
                     f"Ajo {run_id}: viimeisin palkki ({symbol}) = "
                     f"{price_data.get('latest_bar')}"
                 )
                 first_logged = True
 
+            skip = _skip_reason(price_data)
+            if skip is not None:
+                stage, reason = skip
+                # Puuttuva data on poikkeama, raja-arvoilla suodattaminen tavallista.
+                log = _loki.warning if stage == "hintadata_puuttuu" else _loki.info
+                log(f"{symbol}: {reason}, ohitetaan")
+                tietokanta.insert_skip(
+                    run_id=run_id,
+                    symbol=symbol,
+                    stage=stage,
+                    reason=reason,
+                    db_path=db_path,
+                )
+                quiet_skipped += 1
+                continue
+
             current_price = price_data["current_price"]
-            if current_price < MIN_SHARE_PRICE:
-                reason = (
-                    f"MIN_SHARE_PRICE-raja hylkasi (hinta {current_price} "
-                    f"USD < {MIN_SHARE_PRICE} USD)"
-                )
-                _loki.info(f"{symbol}: {reason}, ohitetaan")
-                tietokanta.insert_skip(
-                    run_id=run_id,
-                    symbol=symbol,
-                    stage="hinta_alaraja",
-                    reason=reason,
-                    db_path=db_path,
-                )
-                quiet_skipped += 1
-                continue
-
-            turnover = price_data.get("avg_daily_turnover_usd")
-            if turnover is not None and turnover < MIN_DAILY_TURNOVER:
-                reason = (
-                    f"MIN_DAILY_TURNOVER-raja hylkasi (paivavaihto "
-                    f"{turnover:,.0f} USD < {MIN_DAILY_TURNOVER:,.0f} USD)"
-                )
-                _loki.info(f"{symbol}: {reason}, ohitetaan")
-                tietokanta.insert_skip(
-                    run_id=run_id,
-                    symbol=symbol,
-                    stage="vaihto_alaraja",
-                    reason=reason,
-                    db_path=db_path,
-                )
-                quiet_skipped += 1
-                continue
-
             atr = fetch_atr(symbol)
             rsi = fetch_rsi(symbol)
         except IncompletePriceDataError:

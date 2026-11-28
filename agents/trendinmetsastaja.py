@@ -450,17 +450,39 @@ def _extract_price(row: dict, field: str) -> float | None:
 # grades-latest-news-datan action-kentan tunnetut arvot. Downgrade hylkaa
 # rivin kokonaan, muut kasitellaan omina tapauksinaan alla.
 KNOWN_ACTIONS = {"upgrade", "initialise", "hold", "downgrade"}
+# Vanha nakemys parani (vahvin), uusi seuranta aloitettu, mikaan ei muuttunut.
+ACTION_POINTS = {"upgrade": 3, "initialise": 2, "hold": 1}
+
+
+def _is_fresh_and_priced(row: dict, now: datetime) -> bool:
+    """Analyytikko- ja tavoitehintarivien yhteinen suodatin: hinta ja tuoreus."""
+    if _price_too_low(row.get("priceWhenPosted")):
+        return False
+    published = _parse_iso_datetime(row.get("publishedDate"))
+    return published is not None and (now - published).days <= MAX_ANALYST_AGE_DAYS
+
+
+def _size_and_age_points(value: float | None, date_text, today: date) -> int:
+    """Kongressi- ja sisäpiirioston lisäpisteet koosta ja tuoreudesta (0-4)."""
+    points = 0
+    if value is not None:
+        if value >= 50000:
+            points += 2
+        elif value >= 15000:
+            points += 1
+    transaction_date = _parse_date(date_text)
+    if transaction_date is not None:
+        age_days = (today - transaction_date).days
+        if age_days < 30:
+            points += 2
+        elif age_days < 60:
+            points += 1
+    return points
 
 
 def _score_analyst_row(row: dict, now: datetime) -> tuple[int, str] | None:
     """Pisteyttää yhden analyytikkorivin, tai None jos rivi hylätään kokonaan."""
-    if _price_too_low(row.get("priceWhenPosted")):
-        return None
-
-    published = _parse_iso_datetime(row.get("publishedDate"))
-    if published is None:
-        return None
-    if (now - published).days > MAX_ANALYST_AGE_DAYS:
+    if not _is_fresh_and_priced(row, now):
         return None
 
     new_rating = str(row.get("newGrade") or "").strip()
@@ -484,7 +506,7 @@ def _score_analyst_row(row: dict, now: datetime) -> tuple[int, str] | None:
         return None
 
     if action_text is None:
-        # Action-kenttaa ei ole lainkaan riviIla - paatellaan korotus
+        # Action-kenttaa ei ole lainkaan rivilla - paatellaan korotus
         # luokkavertailulla, tuntematon kohdellaan aina hold:na (ei tata haaraa).
         action_text = (
             "upgrade"
@@ -492,14 +514,7 @@ def _score_analyst_row(row: dict, now: datetime) -> tuple[int, str] | None:
             else "hold"
         )
 
-    score = 0
-    if action_text == "upgrade":
-        score += 3  # vanha nakemys parani - vahvin signaali
-    elif action_text == "initialise":
-        score += 2  # uusi seuranta aloitettu - tuore mutta ei mielenmuutosta
-    elif action_text == "hold":
-        score += 1  # mikaan ei muuttunut - heikoin
-
+    score = ACTION_POINTS[action_text]
     if new_rating.lower() in ACCEPTED_RATINGS:
         score += 2
 
@@ -515,24 +530,16 @@ def _score_analyst_row(row: dict, now: datetime) -> tuple[int, str] | None:
     return score, reason
 
 
-def _score_congress_row(row: dict, today: date) -> tuple[int, str]:
-    """Pisteyttää yhden kongressiostorivin summan ja tuoreuden perusteella."""
-    score = 1  # rivi lapaisi jo suodatuksen (osto)
+def _score_congress_row(row: dict, now: datetime) -> tuple[int, str] | None:
+    """Pisteyttää yhden kongressirivin, tai None jos rivi ei ole osto."""
+    if str(row.get("type") or "").strip().lower() != "purchase":
+        return None
 
     upper_bound = _amount_upper_bound(row.get("amount"))
-    if upper_bound is not None:
-        if upper_bound >= 50000:
-            score += 2
-        elif upper_bound >= 15000:
-            score += 1
-
-    transaction_date = _parse_date(row.get("transactionDate"))
-    if transaction_date is not None:
-        age_days = (today - transaction_date).days
-        if age_days < 30:
-            score += 2
-        elif age_days < 60:
-            score += 1
+    # 1 piste ostosta, loput koosta ja tuoreudesta.
+    score = 1 + _size_and_age_points(
+        upper_bound, row.get("transactionDate"), now.date()
+    )
 
     date_text = row.get("transactionDate") or "?"
     if upper_bound is not None:
@@ -551,27 +558,15 @@ def _insider_value(row: dict) -> float | None:
         return None
 
 
-def _score_insider_row(row: dict, today: date) -> tuple[int, str] | None:
-    """Pisteyttää yhden sisäpiiriostorivin arvon ja tuoreuden perusteella."""
-    if _price_too_low(row.get("price")):
+def _score_insider_row(row: dict, now: datetime) -> tuple[int, str] | None:
+    """Pisteyttää yhden sisäpiiririvin, tai None jos rivi ei ole kelpaava osto."""
+    direction = str(row.get("transactionType") or "").strip().upper()
+    if not direction.startswith("P-") or _price_too_low(row.get("price")):
         return None
 
-    score = 1  # rivi lapaisi jo suodatuksen (osto)
-
     value = _insider_value(row)
-    if value is not None:
-        if value >= 50000:
-            score += 2
-        elif value >= 15000:
-            score += 1
-
-    transaction_date = _parse_date(row.get("transactionDate"))
-    if transaction_date is not None:
-        age_days = (today - transaction_date).days
-        if age_days < 30:
-            score += 2
-        elif age_days < 60:
-            score += 1
+    # 1 piste ostosta, loput koosta ja tuoreudesta.
+    score = 1 + _size_and_age_points(value, row.get("transactionDate"), now.date())
 
     date_text = row.get("transactionDate") or "?"
     if value is not None:
@@ -596,13 +591,7 @@ def _price_target_values(row: dict) -> tuple[float, float] | None:
 
 def _score_price_target_row(row: dict, now: datetime) -> tuple[int, str] | None:
     """Pisteyttää yhden tavoitehintarivin nousuvaran uskottavuuden perusteella."""
-    if _price_too_low(row.get("priceWhenPosted")):
-        return None
-
-    published = _parse_iso_datetime(row.get("publishedDate"))
-    if published is None:
-        return None
-    if (now - published).days > MAX_ANALYST_AGE_DAYS:
+    if not _is_fresh_and_priced(row, now):
         return None
 
     values = _price_target_values(row)
@@ -652,15 +641,6 @@ def _add_observation(
     entry[source].append((score, reason, price))
 
 
-def _best(
-    observations: list[tuple[int, str, float | None]],
-) -> tuple[int, str | None, float | None]:
-    if not observations:
-        return 0, None, None
-    # key vertailee vain pisteita, joten None-hintoja ei koskaan verrata.
-    return max(observations, key=lambda h: h[0])
-
-
 def _combine_symbol(symbol: str, entry: dict) -> dict:
     """Yhdistää yhden symbolin kaikkien lähteiden havainnot yhdeksi ehdokkaaksi.
 
@@ -673,57 +653,41 @@ def _combine_symbol(symbol: str, entry: dict) -> dict:
 
     score = 0
     repeat_extra = 0
+    strong_sources = 0
     reason_parts = []
-    strong_sources = 0  # lahteet joiden oma paras rivi >= CO_OCCURRENCE_THRESHOLD
-    best_by_source: dict = {}  # nimi -> (paras_pisteet, paras_hinta)
+    priced = []  # (pisteet, hinta) lahteista, joiden parhaalla rivilla on hinta
 
-    for name in SOURCES:
+    for name in sources_present:
         observations = entry[name]
-        if not observations:
-            continue
-        best_score, best_reason, best_price = _best(observations)
+        # max vertailee vain pisteita, joten None-hintoja ei koskaan verrata.
+        best_score, best_reason, best_price = max(observations, key=lambda h: h[0])
         score += best_score
-        best_by_source[name] = (best_score, best_price)
-
         if best_score >= CO_OCCURRENCE_THRESHOLD:
             strong_sources += 1
 
         extra = len(observations) - 1
         repeat_extra += extra
-
         if best_reason:
             part = best_reason
             if extra > 0:
                 part += f" (+{extra} muuta mainintaa)"
             reason_parts.append(part)
 
-    repeat_bonus = min(3, repeat_extra)
-    both_bonus = 3 if strong_sources >= 2 else 0
+        if best_price is not None:
+            priced.append((best_score, best_price))
 
-    score += repeat_bonus + both_bonus
+    score += min(3, repeat_extra) + (3 if strong_sources >= 2 else 0)
 
-    # lahde-arvo kuvaa mista data tuli, ei pisteytysta - 'molemmat' merkitaan
-    # aina kun useampi kuin yksi lahde loytyi, riippumatta bonuksesta.
-    source = "molemmat" if len(sources_present) > 1 else sources_present[0]
-
-    # viiteostohinta: vahvin lahde jolla on hinta voittaa. Tasapisteissa
-    # ratkaisee SOURCES-jarjestys, jotta tulos on toistettava.
-    reference_price = None
-    best_price_score = None
-    for name in SOURCES:
-        if name not in best_by_source:
-            continue
-        candidate_score, candidate_price = best_by_source[name]
-        if candidate_price is None:
-            continue
-        if best_price_score is None or candidate_score > best_price_score:
-            best_price_score = candidate_score
-            reference_price = candidate_price
+    # Viiteostohinta tulee vahvimmasta lahteesta jolla on hinta. Tasapisteissa
+    # max palauttaa ensimmaisen, eli SOURCES-jarjestys ratkaisee toistettavasti.
+    reference_price = max(priced, key=lambda item: item[0])[1] if priced else None
 
     return {
         "symbol": symbol,
         "score": score,
-        "source": source,
+        # lahde-arvo kuvaa mista data tuli, ei pisteytysta - 'molemmat' merkitaan
+        # aina kun useampi kuin yksi lahde loytyi, riippumatta bonuksesta.
+        "source": "molemmat" if len(sources_present) > 1 else sources_present[0],
         "reason": "; ".join(reason_parts),
         "reference_price": reference_price,
     }
@@ -746,68 +710,40 @@ def build_candidates(
     skip = set(skip_symbols or [])
     allowed = set(us_symbols or [])
     now = datetime.now(timezone.utc)
-    today = now.date()
+
+    # (lahde, rivit, pisteytysfunktio, viiteostohinnan kentta tai None)
+    sources = (
+        ("analyytikko", analyst_rows, _score_analyst_row, "priceWhenPosted"),
+        ("kongressi", congress_rows, _score_congress_row, None),
+        ("sisapiiri", insider_rows, _score_insider_row, None),
+        ("tavoitehinta", price_target_rows, _score_price_target_row, "priceWhenPosted"),
+    )
 
     results: dict = {}
+    for source, rows, score_row, price_field in sources:
+        for row in rows:
+            symbol = str(row.get("symbol") or "").strip()
+            if not _is_valid_symbol(symbol) or symbol in skip or symbol not in allowed:
+                continue
+            result = score_row(row, now)
+            if result is None:
+                continue
+            score, reason = result
+            price = _extract_price(row, price_field) if price_field else None
+            _add_observation(results, symbol, source, score, reason, price)
 
-    for row in analyst_rows:
-        symbol = str(row.get("symbol") or "").strip()
-        if not _is_valid_symbol(symbol) or symbol in skip or symbol not in allowed:
-            continue
-        result = _score_analyst_row(row, now)
-        if result is None:
-            continue
-        score, reason = result
-        price = _extract_price(row, "priceWhenPosted")
-        _add_observation(results, symbol, "analyytikko", score, reason, price)
-
-    for row in congress_rows:
-        symbol = str(row.get("symbol") or "").strip()
-        if not _is_valid_symbol(symbol) or symbol in skip or symbol not in allowed:
-            continue
-        type_ = str(row.get("type") or "").strip().lower()
-        if type_ != "purchase":
-            continue
-        score, reason = _score_congress_row(row, today)
-        _add_observation(results, symbol, "kongressi", score, reason)
-
-    for row in insider_rows:
-        symbol = str(row.get("symbol") or "").strip()
-        if not _is_valid_symbol(symbol) or symbol in skip or symbol not in allowed:
-            continue
-        direction = str(row.get("transactionType") or "").strip().upper()
-        if not direction.startswith("P-"):
-            continue
-        result = _score_insider_row(row, today)
-        if result is None:
-            continue
-        score, reason = result
-        _add_observation(results, symbol, "sisapiiri", score, reason)
-
-    for row in price_target_rows:
-        symbol = str(row.get("symbol") or "").strip()
-        if not _is_valid_symbol(symbol) or symbol in skip or symbol not in allowed:
-            continue
-        result = _score_price_target_row(row, now)
-        if result is None:
-            continue
-        score, reason = result
-        price = _extract_price(row, "priceWhenPosted")
-        _add_observation(results, symbol, "tavoitehinta", score, reason, price)
-
-    candidates = [_combine_symbol(symbol, entry) for symbol, entry in results.items()]
-
-    candidates.sort(key=lambda e: e["score"], reverse=True)
-    candidates = candidates[:CANDIDATE_TARGET]
-
-    for i, candidate in enumerate(candidates, start=1):
-        candidate["rank"] = i
+    candidates = sorted(
+        (_combine_symbol(symbol, entry) for symbol, entry in results.items()),
+        key=lambda e: e["score"],
+        reverse=True,
+    )[:CANDIDATE_TARGET]
 
     # Lista on pistejarjestyksessa, joten kynnyksen ylittavat ovat aina
     # listan alku - riittaa laskea niiden maara.
     above_threshold = sum(1 for e in candidates if e["score"] >= CANDIDATE_THRESHOLD)
     advanced_count = min(above_threshold, MAX_SELECTED)
     for i, candidate in enumerate(candidates):
+        candidate["rank"] = i + 1
         candidate["advanced"] = 1 if i < advanced_count else 0
 
     return candidates
@@ -865,37 +801,25 @@ def _run_normal(run_id: str, run_type: str, db_path) -> str:
     open_positions = tietokanta.get_open_positions(db_path)
     skip_symbols = [p["symbol"] for p in open_positions]
 
-    analyst_rows: list[dict] = []
-    congress_rows: list[dict] = []
-    insider_rows: list[dict] = []
-    price_target_rows: list[dict] = []
+    # Taulu rakennetaan kutsuhetkella, jotta testien korvaamat hakufunktiot
+    # tulevat kayttoon.
+    fetchers = (
+        ("analyytikko", "Analyytikkodatan", fetch_analyst_changes),
+        ("kongressi", "Kongressidatan", fetch_congress_trades),
+        ("sisapiiri", "Sisapiiridatan", fetch_insider_trades),
+        ("tavoitehinta", "Tavoitehintadatan", fetch_price_targets),
+    )
+    rows: dict[str, list[dict]] = {}
     failed = []
+    for source, label, fetch in fetchers:
+        try:
+            rows[source] = fetch(run_id)
+        except Exception as error:
+            _loki.warning(f"{label} haku epaonnistui: {error}")
+            rows[source] = []
+            failed.append(source)
 
-    try:
-        analyst_rows = fetch_analyst_changes(run_id)
-    except Exception as error:
-        _loki.warning(f"Analyytikkodatan haku epaonnistui: {error}")
-        failed.append("analyytikko")
-
-    try:
-        congress_rows = fetch_congress_trades(run_id)
-    except Exception as error:
-        _loki.warning(f"Kongressidatan haku epaonnistui: {error}")
-        failed.append("kongressi")
-
-    try:
-        insider_rows = fetch_insider_trades(run_id)
-    except Exception as error:
-        _loki.warning(f"Sisapiiridatan haku epaonnistui: {error}")
-        failed.append("sisapiiri")
-
-    try:
-        price_target_rows = fetch_price_targets(run_id)
-    except Exception as error:
-        _loki.warning(f"Tavoitehintadatan haku epaonnistui: {error}")
-        failed.append("tavoitehinta")
-
-    if len(failed) == 4:
+    if len(failed) == len(fetchers):
         raise RuntimeError(
             "Kaikki nelja lahdetta (analyytikko, kongressi, sisapiiri, tavoitehinta) "
             "epaonnistuivat"
@@ -906,10 +830,10 @@ def _run_normal(run_id: str, run_type: str, db_path) -> str:
     us_symbols = fetch_us_symbols()
 
     candidates = build_candidates(
-        analyst_rows,
-        congress_rows,
-        insider_rows,
-        price_target_rows,
+        rows["analyytikko"],
+        rows["kongressi"],
+        rows["sisapiiri"],
+        rows["tavoitehinta"],
         skip_symbols,
         us_symbols,
     )
@@ -922,8 +846,6 @@ def _run_normal(run_id: str, run_type: str, db_path) -> str:
             source=candidate["source"],
             reason=candidate["reason"],
             score=candidate["score"],
-            reason_is_valid=None,
-            reason_note=None,
             reference_price=candidate.get("reference_price"),
             rank=candidate["rank"],
             advanced=candidate["advanced"],

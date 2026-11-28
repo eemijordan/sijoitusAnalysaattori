@@ -1,4 +1,4 @@
-"""Agentti 4: kokoaa ajon yhteenvedon lokiin (runko, Excel tulossa myöhemmin)."""
+"""Agentti 4: kokoaa ajon yhteenvedon lokiin ja tallentaa salkun tilannekuvan."""
 
 from datetime import date
 
