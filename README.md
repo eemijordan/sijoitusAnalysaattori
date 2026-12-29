@@ -86,6 +86,10 @@ scripts\nakyma.cmd              # tai: .\scripts\nakyma.ps1
 Avautuu osoitteeseen `localhost:8501`. Palvelin elää vain niin kauan kuin ikkuna on
 auki — koneelle ei jää mitään taustalle pyörimään.
 
+Näkymässä on kaksi sivua, joita vaihdetaan nuolinapeilla. Pääsivulla ovat ajonapit,
+salkun tuotto ja omistukset. Toisella sivulla ovat valitun ajon agenttien tulokset,
+parhaat pisteet ja kuukauden tapahtumat.
+
 Pelkkä ajo ilman käyttöliittymää:
 
 ```bash
@@ -129,7 +133,7 @@ sama päivä keskiyöhön asti.
 ```
 agents/       neljä agenttia, yksi tiedosto kukin
 core/         orkestroija, tietokanta, asetukset, pörssiaika, lokitus, ajastus, ajolukko
-dashboard/    Streamlit-käyttöliittymä, tuottograafi ja tapahtumaloki (lukee kantaa, ei kirjoita siihen)
+dashboard/    Streamlit-käyttöliittymä, kaksi sivua (lukee kantaa, ei kirjoita siihen)
 scripts/      käynnistimet (.ps1 ja .cmd)
 tests/        yksikkötestit
 tools/        api_koetin.py — rajapintojen käsin kokeiluun

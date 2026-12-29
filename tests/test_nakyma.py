@@ -58,6 +58,14 @@ def _lataa_funktiot(*nimet):
     _kuukauden_yhteenveto,
     _kielto_ohitettu,
     _pisteiden_tila,
+    _seuraava_sivu,
+    _lyhyt_paiva,
+    _omistustaulukko,
+    _ehdokastaulukko,
+    _pisteytystaulukko,
+    _ohitustaulukko,
+    _paatostaulukko,
+    _parhaat_pisteet_taulukko,
 ) = _lataa_funktiot(
     "_tyhjat_viivoiksi",
     "_suomi_pvm",
@@ -72,6 +80,14 @@ def _lataa_funktiot(*nimet):
     "_kuukauden_yhteenveto",
     "_kielto_ohitettu",
     "_pisteiden_tila",
+    "_seuraava_sivu",
+    "_lyhyt_paiva",
+    "_omistustaulukko",
+    "_ehdokastaulukko",
+    "_pisteytystaulukko",
+    "_ohitustaulukko",
+    "_paatostaulukko",
+    "_parhaat_pisteet_taulukko",
 )
 
 
@@ -566,3 +582,145 @@ def test_pisteiden_tila_kateinen_ei_riita():
 
 def test_pisteiden_tila_salkku_taynna_ennen_kateista():
     assert _tila(taynna=True, kateista=False) == "Salkku täynnä"
+
+
+# --- Sivunvaihto ja kapeiden paneelien taulukot ---
+
+
+@pytest.mark.parametrize(
+    ("nykyinen", "suunta", "odotus"),
+    [(0, 1, 1), (1, 1, 0), (0, -1, 1), (1, -1, 0)],
+)
+def test_seuraava_sivu_kiertaa_molempiin_suuntiin(nykyinen, suunta, odotus):
+    assert _seuraava_sivu(nykyinen, suunta, 2) == odotus
+
+
+@pytest.mark.parametrize(
+    ("aika", "odotus"),
+    [("3.11.2026 klo 15.39", "3.11."), ("30.9.2026", "30.9.")],
+)
+def test_lyhyt_paiva(aika, odotus):
+    assert _lyhyt_paiva(aika) == odotus
+
+
+POSITIO = {
+    "symbol": "ACN",
+    "buy_price": 240.49001,
+    "quantity": 4.1582,
+    "stake_usd": 1000.0,
+    "stop_loss": 216.13,
+    "target_price": 290.0,
+    "buy_date": "2026-11-27T14:03:28",
+}
+EHDOKAS = {
+    "symbol": "ULTA",
+    "source": "analyytikko",
+    "reason": "Citi korotti",
+    "score": 9.0,
+    "rank": 1,
+    "advanced": 1,
+}
+PISTEYTYS = {
+    "symbol": "EW",
+    "risk_reward_score": 8.6,
+    "price": 105.39,
+    "stop_loss": 95.0,
+    "stop_source": "viikkopohja",
+    "target_price": 120.0,
+    "rr_ratio": 1.4,
+    "created_at": "2026-12-29T14:15:40",
+    "ema_fast": None,
+    "ema_slow": None,
+    "ema_cross_date": None,
+}
+
+
+def _parhaat(kiellot, kateinen, omistetut=frozenset()):
+    return _parhaat_pisteet_taulukko(
+        [PISTEYTYS],
+        kiellot,
+        kateinen,
+        omistetut=set(omistetut),
+        ostoraja=7,
+        max_positioita=10,
+        positiokoko=1000,
+    )
+
+
+def test_omistustaulukko_ostopaiva_ilman_kellonaikaa():
+    df = _omistustaulukko([POSITIO])
+
+    assert list(df.columns) == [
+        "Symboli",
+        "Ostohinta",
+        "Määrä",
+        "Panos (USD)",
+        "Stop",
+        "52 vk huippu",
+        "Ostettu",
+    ]
+    assert df.iloc[0]["Ostettu"] == "27.11.2026"
+
+
+def test_ehdokastaulukko_sarakkeet_ajotyypin_mukaan():
+    normaali = _ehdokastaulukko([EHDOKAS], tarkistusajo=False)
+    tarkistus = _ehdokastaulukko([EHDOKAS], tarkistusajo=True)
+
+    assert list(normaali.columns) == [
+        "Symboli",
+        "Lähde",
+        "Pisteet",
+        "Sijoitus",
+        "Jatkoon",
+    ]
+    assert normaali.iloc[0]["Jatkoon"] == "Kyllä"
+    assert list(tarkistus.columns) == ["Symboli", "Lähde", "Peruste"]
+
+
+def test_parhaat_pisteet_tila_ja_aika():
+    df = _parhaat({}, 176.25)
+
+    assert df.iloc[0]["Tila"] == "Käteinen ei riitä"
+    assert df.iloc[0]["Pisteytetty"] == "29.12.2026 klo 14.15"
+
+
+def test_parhaat_pisteet_omistus_tilana():
+    assert _parhaat({}, 5000.0, omistetut={"EW"}).iloc[0]["Tila"] == "Omistuksessa"
+
+
+@pytest.mark.parametrize(("kiellot", "kateinen"), [(None, 176.25), ({}, None)])
+def test_parhaat_pisteet_tila_tyhja_jos_tietoa_ei_saatu(kiellot, kateinen):
+    assert _parhaat(kiellot, kateinen).iloc[0]["Tila"] is None
+
+
+def test_kapeiden_paneelien_sarakkeet_loytyvat_koko_taulukoista():
+    # Sarakkeen nimen muutos koko taulukossa kaataisi kapean paneelin vasta,
+    # kun sivu avataan.
+    puu = ast.parse(NAKYMA_POLKU.read_text(encoding="utf-8"))
+    tiiviit = next(
+        ast.literal_eval(solmu.value)
+        for solmu in puu.body
+        if isinstance(solmu, ast.Assign)
+        and any(
+            isinstance(kohde, ast.Name) and kohde.id == "_TIIVIIT_SARAKKEET"
+            for kohde in solmu.targets
+        )
+    )
+    koko = {
+        "omistukset": _omistustaulukko([POSITIO]),
+        "ehdokkaat": _ehdokastaulukko([EHDOKAS], tarkistusajo=False),
+        "tarkistettavat": _ehdokastaulukko([EHDOKAS], tarkistusajo=True),
+        "pisteytykset": _pisteytystaulukko([PISTEYTYS]),
+        "ohitetut": _ohitustaulukko(
+            [{"symbol": "MSFT", "stage": "haku_epaonnistui", "reason": "aikakatkaisu"}]
+        ),
+        "paatokset": _paatostaulukko(
+            [{"symbol": "EW", "decision": "hylatty", "rationale": "kateinen"}]
+        ),
+        "parhaat": _parhaat({}, 176.25),
+        "tapahtumat": _tapahtumataulukko([], "2026-12"),
+    }
+
+    assert set(tiiviit) == set(koko)
+    for nimi, sarakkeet in tiiviit.items():
+        assert set(sarakkeet) <= set(koko[nimi].columns), nimi

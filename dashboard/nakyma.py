@@ -1,8 +1,9 @@
-"""Streamlit-nakyma: ajonapit, salkun tuotto, ajon tulokset ja tapahtumat.
+"""Streamlit-nakyma (versio 3.0): kaksi sivua, joita vaihdetaan nuolinapeilla.
 
-Asettelu on neljassa osassa: ylarivi (Hallinta, Parhaat pisteet nyt,
-Omistukset), salkun tuotto SPY:hyn verrattuna, valitun ajon tulokset
-(Agentit 1-3) ja kuukauden osto- ja myyntitapahtumat.
+Sivu 1 (Salkku) on paasivu: hallinta eli ajonapit, salkun tuotto SPY:hyn
+verrattuna ja omistukset. Sivu 2 (Agentit): valitun ajon Agentit 1-3, parhaat
+pisteet ja kuukauden tapahtumat kapeina paneeleina; koko taulukot ovat sivun
+alalaidan avattavassa osiossa.
 
 Nakyma on pelkka lukija - se kayttaa vain core/tietokanta.py:n get_*-funktioita.
 Ainoa kirjoittaja on aliprosessina ajettava core.orkestroija (ks. _aja_orkestroija).
@@ -30,13 +31,19 @@ from core import porssiaika, tietokanta  # noqa: E402
 from core.asetukset import (  # noqa: E402
     BENCHMARK_SYMBOL,
     MAX_POSITIONS,
+    MODEL_VERSION,
     POSITION_SIZE,
     REPURCHASE_COOLDOWN_DAYS,
     RR_THRESHOLD,
 )
 
+# Nakyman versio. Mallin versio (MODEL_VERSION) on eri asia: se vaihtuu vain,
+# kun osto- tai myyntisaannot muuttuvat.
+NAKYMAN_VERSIO = "3.0"
+
 st.set_page_config(page_title="Sijoitusanalysaattori", layout="wide")
 st.title("Sijoitusanalysaattori")
+st.caption(f"Versio {NAKYMAN_VERSIO} · malli {MODEL_VERSION}")
 
 # Pisteytys on 0,1 tarkkuudella - ilman muotoilua 7,3 voisi nakya vaarin.
 _RR_PISTEET_SARAKE = {"RR-pisteet": st.column_config.NumberColumn(format="%.1f")}
@@ -46,6 +53,41 @@ _RR_PISTEET_SARAKE = {"RR-pisteet": st.column_config.NumberColumn(format="%.1f")
 _TAPAHTUMIEN_LUKUSARAKKEET = {
     sarake: st.column_config.TextColumn(alignment="right")
     for sarake in ("Hinta (USD)", "Määrä", "Summa (USD)", "Tulos (USD)", "Tulos (%)")
+}
+
+# Omistusten hinnat kahdella desimaalilla; stop on laskettu luku, jossa
+# desimaaleja olisi muuten nelja.
+_OMISTUSTEN_LUKUSARAKKEET = {
+    **{
+        sarake: st.column_config.NumberColumn(format="%.2f")
+        for sarake in ("Ostohinta", "Panos (USD)", "Stop", "52 vk huippu")
+    },
+    "Määrä": st.column_config.NumberColumn(format="%.4f"),
+}
+
+# Kapeaan Parhaat pisteet -paneeliin lyhyempi otsikko, jotta Tila mahtuu.
+_TIIVIS_PISTESARAKE = {
+    "RR-pisteet": st.column_config.NumberColumn("Pisteet", format="%.1f")
+}
+
+# Sivut nuolinapeilla vaihdettavassa jarjestyksessa; ensimmainen on paasivu.
+SIVUT = ("Salkku", "Agentit")
+
+# Rinnakkaisten paneelien yhteinen korkeus (px), jotta paneelit ovat tasan.
+# Pidempi sisalto vierittyy paneelin sisalla.
+PANEELIN_KORKEUS = 560
+
+# Kapeissa paneeleissa naytettavat sarakkeet. Koko taulukot ovat avattavissa
+# osioissa.
+_TIIVIIT_SARAKKEET = {
+    "omistukset": ["Symboli", "Ostohinta", "Stop", "Ostettu"],
+    "ehdokkaat": ["Symboli", "Pisteet", "Jatkoon"],
+    "tarkistettavat": ["Symboli", "Lähde"],
+    "pisteytykset": ["Symboli", "RR-pisteet", "Hinta"],
+    "ohitetut": ["Symboli", "Vaihe"],
+    "paatokset": ["Symboli", "Päätös"],
+    "parhaat": ["Symboli", "RR-pisteet", "Tila"],
+    "tapahtumat": ["Aika", "Symboli", "Tapahtuma", "Tulos (%)"],
 }
 
 
@@ -268,6 +310,153 @@ def _pisteiden_tila(
     return "Ostokelpoinen"
 
 
+def _seuraava_sivu(nykyinen: int, suunta: int, sivuja: int) -> int:
+    """Palauttaa sivun, jolle nuolinappi vie: viimeisestä jatketaan ensimmäiseen."""
+    return (nykyinen + suunta) % sivuja
+
+
+def _lyhyt_paiva(aika: str) -> str:
+    """Lyhentää muotoillun ajan "3.11.2026 klo 15.39" muotoon "3.11."."""
+    paiva, kuukausi, _ = aika.split(" klo ")[0].split(".")
+    return f"{paiva}.{kuukausi}."
+
+
+def _omistustaulukko(positiot: list[dict]) -> pd.DataFrame:
+    """Muotoilee avoimet positiot näytettäväksi. Ostopäivä ilman kellonaikaa."""
+    df = pd.DataFrame(positiot)[
+        [
+            "symbol",
+            "buy_price",
+            "quantity",
+            "stake_usd",
+            "stop_loss",
+            "target_price",
+            "buy_date",
+        ]
+    ].copy()
+    df["buy_date"] = df["buy_date"].map(lambda aika: _suomi_pvm(aika[:10]))
+    return df.rename(
+        columns={
+            "symbol": "Symboli",
+            "buy_price": "Ostohinta",
+            "quantity": "Määrä",
+            "stake_usd": "Panos (USD)",
+            "stop_loss": "Stop",
+            "target_price": "52 vk huippu",
+            "buy_date": "Ostettu",
+        }
+    )
+
+
+def _ehdokastaulukko(ehdokkaat: list[dict], tarkistusajo: bool) -> pd.DataFrame:
+    """Muotoilee Agentti 1:n ehdokkaat näytettäväksi.
+
+    Tarkistusajossa pisteet ja sijoitus ovat aina tyhjiä ja kaikki menevät
+    jatkoon, joten sarakkeet valitaan ajotyypin mukaan eikä sen mukaan,
+    sattuvatko ne olemaan tyhjiä.
+    """
+    df = pd.DataFrame(ehdokkaat)
+    if tarkistusajo:
+        return df[["symbol", "source", "reason"]].rename(
+            columns={"symbol": "Symboli", "source": "Lähde", "reason": "Peruste"}
+        )
+    df = df[["symbol", "source", "score", "rank", "advanced"]].copy()
+    df["advanced"] = df["advanced"].apply(lambda a: "Kyllä" if a else "Ei")
+    return df.rename(
+        columns={
+            "symbol": "Symboli",
+            "source": "Lähde",
+            "score": "Pisteet",
+            "rank": "Sijoitus",
+            "advanced": "Jatkoon",
+        }
+    )
+
+
+def _pisteytystaulukko(pisteytykset: list[dict]) -> pd.DataFrame:
+    """Muotoilee Agentti 2:n pisteytykset näytettäväksi."""
+    df = pd.DataFrame(pisteytykset)[
+        [
+            "symbol",
+            "risk_reward_score",
+            "price",
+            "stop_loss",
+            "stop_source",
+            "target_price",
+            "rr_ratio",
+        ]
+    ]
+    return df.rename(
+        columns={
+            "symbol": "Symboli",
+            "risk_reward_score": "RR-pisteet",
+            "price": "Hinta",
+            "stop_loss": "Stop",
+            "stop_source": "Stop-peruste",
+            "target_price": "52 vk huippu",
+            "rr_ratio": "RR-suhde",
+        }
+    )
+
+
+def _ohitustaulukko(ohitukset: list[dict]) -> pd.DataFrame:
+    """Muotoilee ajon ohitetut symbolit näytettäväksi."""
+    return pd.DataFrame(ohitukset)[["symbol", "stage", "reason"]].rename(
+        columns={"symbol": "Symboli", "stage": "Vaihe", "reason": "Syy"}
+    )
+
+
+def _paatostaulukko(paatokset: list[dict]) -> pd.DataFrame:
+    """Muotoilee Agentti 3:n päätökset näytettäväksi."""
+    return pd.DataFrame(paatokset)[["symbol", "decision", "rationale"]].rename(
+        columns={"symbol": "Symboli", "decision": "Päätös", "rationale": "Perustelu"}
+    )
+
+
+def _parhaat_pisteet_taulukko(
+    parhaat: list[dict],
+    kiellot: dict | None,
+    kateinen: float | None,
+    *,
+    omistetut: set[str],
+    ostoraja: float,
+    max_positioita: int,
+    positiokoko: float,
+) -> pd.DataFrame:
+    """Muotoilee viimeisimmät pisteet ja kertoo kunkin osakkeen ostotilan.
+
+    Jos kieltoja tai käteistä ei saatu luettua (None), Tila jää tyhjäksi:
+    arvaus olisi pahempi kuin tyhjä sarake.
+    """
+    df = pd.DataFrame(parhaat)[["symbol", "risk_reward_score", "created_at"]].copy()
+    if kiellot is None or kateinen is None:
+        df["tila"] = None
+    else:
+        df["tila"] = [
+            _pisteiden_tila(
+                rivi["symbol"],
+                rivi["risk_reward_score"],
+                kiellot.get(rivi["symbol"]),
+                rivi["symbol"] in kiellot
+                and _kielto_ohitettu(rivi, kiellot[rivi["symbol"]]),
+                omistetut=omistetut,
+                ostoraja=ostoraja,
+                salkku_taynna=len(omistetut) >= max_positioita,
+                kateinen_riittaa=kateinen >= positiokoko,
+            )
+            for rivi in parhaat
+        ]
+    df["created_at"] = df["created_at"].apply(_suomi_aika)
+    return df.rename(
+        columns={
+            "symbol": "Symboli",
+            "risk_reward_score": "RR-pisteet",
+            "created_at": "Pisteytetty",
+            "tila": "Tila",
+        }
+    )
+
+
 def _tuottosarja(tilannekuvat: list[dict]) -> pd.DataFrame:
     """Muuntaa tilannekuvat tuottosarjaksi: yksi rivi per päivä.
 
@@ -426,8 +615,70 @@ def _aja_orkestroija(ajotyyppi: str, loki_paikka) -> int:
     return process.wait()
 
 
-# Vanhentumisvaroitus heti otsikon alla. Tietokantalukon aikana (ajo kesken)
-# varoitus jatetaan nayttamatta - ajo on silloin juuri kaynnissa.
+def _nayta_taulukko(
+    df: pd.DataFrame | None,
+    virhe: str | None,
+    tyhja_teksti: str,
+    sarakkeet: list[str] | None = None,
+    column_config: dict | None = None,
+) -> None:
+    """Näyttää taulukon, lukuvirheen tai tyhjän tilan tekstin.
+
+    sarakkeet rajaa näytettävät sarakkeet kapeaan paneeliin; None näyttää
+    kaikki.
+    """
+    if virhe:
+        st.info(virhe)
+    elif df is None or df.empty:
+        st.caption(tyhja_teksti)
+    else:
+        if sarakkeet is not None:
+            df = df[sarakkeet]
+        st.dataframe(
+            _tyhjat_viivoiksi(df),
+            hide_index=True,
+            width="stretch",
+            column_config=column_config,
+        )
+
+
+def _vaihda_sivua(suunta: int) -> None:
+    st.session_state["sivu"] = _seuraava_sivu(
+        st.session_state["sivu"], suunta, len(SIVUT)
+    )
+
+
+def _sivunvaihto(ajo_kaynnissa: bool) -> None:
+    """Nuolinapit ja nykyisen sivun nimi. Napit ovat pois käytöstä ajon aikana."""
+    sivu = st.session_state["sivu"]
+    with st.container(
+        border=True,
+        horizontal=True,
+        horizontal_alignment="center",
+        vertical_alignment="center",
+    ):
+        st.button(
+            "◀",
+            key="sivu_edellinen",
+            help="Edellinen näkymä",
+            on_click=_vaihda_sivua,
+            args=(-1,),
+            disabled=ajo_kaynnissa,
+        )
+        st.markdown(f"**{SIVUT[sivu]}** · {sivu + 1}/{len(SIVUT)}")
+        st.button(
+            "▶",
+            key="sivu_seuraava",
+            help="Seuraava näkymä",
+            on_click=_vaihda_sivua,
+            args=(1,),
+            disabled=ajo_kaynnissa,
+        )
+
+
+# Vanhentumisvaroitus heti otsikon alla molemmilla sivuilla. Tietokantalukon
+# aikana (ajo kesken) varoitus jatetaan nayttamatta - ajo on silloin juuri
+# kaynnissa.
 viimeisin_tarkistus, virhe_tarkistus = _turvallinen_haku(
     tietokanta.get_last_completed_run, "tarkistus"
 )
@@ -444,76 +695,216 @@ omistetut_symbolit = (
     {p["symbol"] for p in avoimet_positiot} if avoimet_positiot else set()
 )
 
-ylarivi = st.columns(3)
+if "sivu" not in st.session_state:
+    st.session_state["sivu"] = 0
+# Napit pysyvat kaytettavissa, paitsi kun ajo on parhaillaan kaynnissa.
+ajo_kaynnissa = st.session_state.get("ajo_kaynnissa", False)
 
-with ylarivi[0], st.container(border=True):
-    st.subheader("Hallinta")
-    _huomautus = _ajoikkuna_huomautus(datetime.now(ZoneInfo("America/New_York")))
-    if _huomautus is not None:
-        st.info(_huomautus)
-    # Napit pysyvat silti kaytettavissa - kayttaja paattaa itse, ainoa syy
-    # poistaa napit kaytosta on etta ajo on parhaillaan kaynnissa.
-    ajo_kaynnissa = st.session_state.get("ajo_kaynnissa", False)
-    klik_tarkistus = st.button(
-        "Tarkista omistukset",
-        disabled=ajo_kaynnissa,
-        width="stretch",
-        help="Ajaa tarkistusajon: kayr avoimet positiot lapi ja paattaa pito/myynti.",
-    )
-    klik_normaali = st.button(
-        "Tee täysi skannaus markkinoille",
-        disabled=ajo_kaynnissa,
-        width="stretch",
-        help="Ajaa normaaliajon: etsii uusia ehdokkaita ja pisteyttaa/ostaa niita.",
-    )
+yla_vasen, _, yla_oikea = st.columns([2.4, 1.6, 1], vertical_alignment="center")
+with yla_oikea:
+    _sivunvaihto(ajo_kaynnissa)
+
+if st.session_state["sivu"] == 0:
+    # --- Sivu 1: hallinta, salkun tuotto ja omistukset ---
+    with yla_vasen, st.container(border=True):
+        napit = st.columns(2)
+        klik_tarkistus = napit[0].button(
+            "Tarkista omistukset",
+            disabled=ajo_kaynnissa,
+            width="stretch",
+            help=(
+                "Ajaa tarkistusajon: kay avoimet positiot lapi ja paattaa pito/myynti."
+            ),
+        )
+        klik_normaali = napit[1].button(
+            "Tee täysi skannaus markkinoille",
+            disabled=ajo_kaynnissa,
+            width="stretch",
+            help="Ajaa normaaliajon: etsii uusia ehdokkaita ja pisteyttaa/ostaa niita.",
+        )
+        _huomautus = _ajoikkuna_huomautus(datetime.now(ZoneInfo("America/New_York")))
+        if _huomautus is not None:
+            st.info(_huomautus)
+    # Ajon live-loki ja lopputulos nakyvat hallinnan alla koko leveydella.
     loki_paikka = st.empty()
     tila_paikka = st.empty()
 
-with ylarivi[1], st.container(border=True):
-    st.subheader("Parhaat pisteet nyt")
-    parhaat, virhe = _turvallinen_haku(tietokanta.get_latest_scores, days=30, limit=10)
-    if virhe:
-        st.info(virhe)
-    elif not parhaat:
-        st.caption("Ei pisteytyksiä viimeisen 30 päivän ajalta.")
-    else:
+    tuotto_paneeli, omistus_paneeli = st.columns([2.8, 1.2])
+
+    with tuotto_paneeli, st.container(border=True, height=PANEELIN_KORKEUS):
+        st.subheader("Salkun tuotto")
+        tuoton_kuvat, virhe_tuotto = _turvallinen_haku(tietokanta.get_snapshots)
+        kateinen, virhe_kateinen = _turvallinen_haku(tietokanta.get_cash)
+        if virhe_tuotto:
+            st.info(virhe_tuotto)
+        else:
+            sarja = _tuottosarja(tuoton_kuvat or [])
+            if sarja.empty:
+                st.caption(
+                    "Ei vielä tilannekuvia. Tilannekuva syntyy, kun ajat "
+                    "Tarkista omistukset."
+                )
+            else:
+                viimeisin = sarja.iloc[-1]
+                luvut = st.columns(4)
+                luvut[0].metric(
+                    "Salkku",
+                    _muotoile_tuotto(viimeisin["salkku_pct"]),
+                    help="Koko salkun (käteinen + osakkeet) tuotto lähtöpisteestä.",
+                )
+                luvut[1].metric(
+                    BENCHMARK_SYMBOL,
+                    _muotoile_tuotto(viimeisin["vertailu_pct"]),
+                    help="Vertailuindeksin tuotto samalta ajalta.",
+                )
+                luvut[2].metric(
+                    f"Ero {BENCHMARK_SYMBOL}:hyn",
+                    _muotoile_tuotto(viimeisin["ero_pct"], "%-yks"),
+                    help="Salkun tuotto miinus vertailuindeksin tuotto.",
+                )
+                luvut[3].metric(
+                    "Käteinen",
+                    "-" if virhe_kateinen else f"{kateinen:,.2f} USD".replace(",", " "),
+                )
+                salkun_arvo = f"{tuoton_kuvat[-1]['total_value']:,.2f}".replace(
+                    ",", " "
+                )
+                st.caption(
+                    f"Lähtöpiste {_suomi_pvm(sarja.iloc[0]['pvm'])} · viimeisin "
+                    f"tilannekuva {_suomi_pvm(viimeisin['pvm'])}, salkku "
+                    f"{salkun_arvo} USD · {len(sarja)} mittauspäivää. Tilannekuva "
+                    "syntyy vain Tarkista omistukset -ajossa."
+                )
+                if len(sarja) >= 2:
+                    st.altair_chart(
+                        _tuottokaavio(sarja, BENCHMARK_SYMBOL), width="stretch"
+                    )
+                else:
+                    st.caption(
+                        "Graafi piirtyy, kun tilannekuvia on vähintään kahdelta "
+                        "päivältä."
+                    )
+
+    omistukset_df = _omistustaulukko(avoimet_positiot) if avoimet_positiot else None
+    with omistus_paneeli, st.container(border=True, height=PANEELIN_KORKEUS):
+        st.subheader("Omistukset")
+        _nayta_taulukko(
+            omistukset_df,
+            virhe_positiot,
+            "Ei avoimia positioita.",
+            _TIIVIIT_SARAKKEET["omistukset"],
+            _OMISTUSTEN_LUKUSARAKKEET,
+        )
+    if omistukset_df is not None:
+        with st.expander("Omistukset – kaikki tiedot"):
+            _nayta_taulukko(
+                omistukset_df, None, "", column_config=_OMISTUSTEN_LUKUSARAKKEET
+            )
+
+    if klik_tarkistus or klik_normaali:
+        ajotyyppi = "tarkistus" if klik_tarkistus else "normaali"
+        st.session_state["ajo_kaynnissa"] = True
+        paluukoodi = None
+        try:
+            paluukoodi = _aja_orkestroija(ajotyyppi, loki_paikka)
+        except Exception as virhe:
+            # Esim. Popen heittaa jos venv puuttuu - virhe nakyy, sivu ei kaadu.
+            loki_paikka.exception(virhe)
+        finally:
+            # Muuten poikkeus jattaisi napit pysyvasti pois kaytosta.
+            st.session_state["ajo_kaynnissa"] = False
+
+        # Paluukoodit 2 ja 3 ovat kieltaytymisia, eivat kaatumisia, joten ne
+        # naytetaan neutraalisti. tila_paikka on loki_paikan alla, jottei loki
+        # katoa kun tila kirjoitetaan.
+        if paluukoodi == 2:
+            tila_paikka.info(
+                "Markkinadata ei ollut vielä valmis - mitään ei kirjattu. "
+                "Yritä uudestaan aamulla."
+            )
+        elif paluukoodi == 3:
+            tila_paikka.info(
+                "Toinen ajo on jo käynnissä (esim. ajastettu ajo) - mitään ei "
+                "kirjattu. Odota, että se valmistuu, ja yritä sitten uudelleen."
+            )
+        elif paluukoodi is not None and paluukoodi != 0:
+            tila_paikka.error(
+                f"Ajo epäonnistui (paluukoodi {paluukoodi}). Katso loki ylla."
+            )
+
+        # Rerun vain onnistuneen ajon jalkeen: se pyyhkisi juuri piirretyn
+        # lokin ja tilailmoituksen, jotka epaonnistumisen/kieltaytymisen
+        # jalkeen pitaa jaada nakyviin.
+        if paluukoodi == 0:
+            st.rerun()
+
+else:
+    # --- Sivu 2: valitun ajon agentit, parhaat pisteet ja tapahtumat ---
+    ajot, virhe_ajot = _turvallinen_haku(tietokanta.get_recent_runs, limit=20)
+    valittu_ajo = None
+    with yla_vasen:
+        if virhe_ajot:
+            st.info(virhe_ajot)
+        elif not ajot:
+            st.caption("Ei ajoja vielä.")
+        else:
+            valittu_ajo = st.selectbox(
+                "Valitse ajo",
+                options=ajot,
+                format_func=lambda ajo: (
+                    f"{ajo['run_id']} | {ajo['run_type']} | {ajo['started_at']} | "
+                    f"{ajo['status']}"
+                ),
+            )
+
+    tarkistusajo = valittu_ajo is not None and valittu_ajo["run_type"] == "tarkistus"
+    ehdokkaat = pisteytykset = ohitukset = paatokset = None
+    virhe_ehdokkaat = virhe_pisteytykset = virhe_ohitukset = virhe_paatokset = None
+    if valittu_ajo is not None:
+        run_id = valittu_ajo["run_id"]
+        ehdokkaat, virhe_ehdokkaat = _turvallinen_haku(
+            tietokanta.get_candidates, run_id, advanced_only=False
+        )
+        pisteytykset, virhe_pisteytykset = _turvallinen_haku(
+            tietokanta.get_scores, run_id
+        )
+        ohitukset, virhe_ohitukset = _turvallinen_haku(tietokanta.get_skips, run_id)
+        paatokset, virhe_paatokset = _turvallinen_haku(tietokanta.get_decisions, run_id)
+
+    ehdokas_df = _ehdokastaulukko(ehdokkaat, tarkistusajo) if ehdokkaat else None
+    pisteytys_df = _pisteytystaulukko(pisteytykset) if pisteytykset else None
+    ohitus_df = _ohitustaulukko(ohitukset) if ohitukset else None
+    paatos_df = _paatostaulukko(paatokset) if paatokset else None
+    a1_otsikko = (
+        "Agentti 1 – tarkistettavat positiot"
+        if tarkistusajo
+        else "Agentti 1 – ehdokkaat"
+    )
+    a1_tyhja = (
+        "Ei tarkistettavia positioita tällä ajolla."
+        if tarkistusajo
+        else "Ei ehdokkaita tällä ajolla."
+    )
+    a1_tiivis = _TIIVIIT_SARAKKEET["tarkistettavat" if tarkistusajo else "ehdokkaat"]
+
+    parhaat, virhe_parhaat = _turvallinen_haku(
+        tietokanta.get_latest_scores, days=30, limit=10
+    )
+    parhaat_df = None
+    parhaat_teksti = ""
+    if parhaat:
         kiellot, virhe_kiellot = _turvallinen_haku(
             tietokanta.get_cooldown_symbols, REPURCHASE_COOLDOWN_DAYS, date.today()
         )
         kateinen_nyt, virhe_kateinen_nyt = _turvallinen_haku(tietokanta.get_cash)
-        df = pd.DataFrame(parhaat)[["symbol", "risk_reward_score", "created_at"]]
-        if virhe_kiellot or virhe_kateinen_nyt:
-            # Tila jaa viivaksi: arvaus olisi pahempi kuin tyhja sarake.
-            df["tila"] = None
-        else:
-            df["tila"] = [
-                _pisteiden_tila(
-                    rivi["symbol"],
-                    rivi["risk_reward_score"],
-                    kiellot.get(rivi["symbol"]),
-                    rivi["symbol"] in kiellot
-                    and _kielto_ohitettu(rivi, kiellot[rivi["symbol"]]),
-                    omistetut=omistetut_symbolit,
-                    ostoraja=RR_THRESHOLD,
-                    salkku_taynna=len(omistetut_symbolit) >= MAX_POSITIONS,
-                    kateinen_riittaa=kateinen_nyt >= POSITION_SIZE,
-                )
-                for rivi in parhaat
-            ]
-        df["created_at"] = df["created_at"].apply(_suomi_aika)
-        df = df.rename(
-            columns={
-                "symbol": "Symboli",
-                "risk_reward_score": "RR-pisteet",
-                "created_at": "Pisteytetty",
-                "tila": "Tila",
-            }
-        )
-        st.dataframe(
-            _tyhjat_viivoiksi(df),
-            hide_index=True,
-            width="stretch",
-            column_config=_RR_PISTEET_SARAKE,
+        parhaat_df = _parhaat_pisteet_taulukko(
+            parhaat,
+            None if virhe_kiellot else kiellot,
+            None if virhe_kateinen_nyt else kateinen_nyt,
+            omistetut=omistetut_symbolit,
+            ostoraja=RR_THRESHOLD,
+            max_positioita=MAX_POSITIONS,
+            positiokoko=POSITION_SIZE,
         )
         positiokoko = f"{POSITION_SIZE:,}".replace(",", " ")
         kateisteksti = (
@@ -521,299 +912,117 @@ with ylarivi[1], st.container(border=True):
             if kateinen_nyt is None
             else " (nyt " + f"{kateinen_nyt:,.2f}".replace(",", " ") + " USD)"
         )
-        st.caption(
+        parhaat_teksti = (
             "Jokaisen osakkeen viimeisin pisteytys 30 päivän ajalta. Ostoraja on "
             f"{RR_THRESHOLD:g} pistettä, ja osto vaatii {positiokoko} USD "
             f"käteistä{kateisteksti}. Lopullinen päätös tehdään normaaliajossa."
         )
 
-with ylarivi[2], st.container(border=True):
-    st.subheader("Omistukset")
-    if virhe_positiot:
-        st.info(virhe_positiot)
-    elif not avoimet_positiot:
-        st.caption("Ei avoimia positioita.")
-    else:
-        df = pd.DataFrame(avoimet_positiot)[
-            [
-                "symbol",
-                "buy_price",
-                "quantity",
-                "stake_usd",
-                "stop_loss",
-                "target_price",
-                "buy_date",
-            ]
-        ]
-        df = df.rename(
-            columns={
-                "symbol": "Symboli",
-                "buy_price": "Ostohinta",
-                "quantity": "Määrä",
-                "stake_usd": "Panos (USD)",
-                "stop_loss": "Stop",
-                "target_price": "52 vk huippu",
-                "buy_date": "Ostettu",
-            }
-        )
-        st.dataframe(_tyhjat_viivoiksi(df), hide_index=True, width="stretch")
+    tapahtumat, virhe_tapahtumat = _turvallinen_haku(tietokanta.get_transactions)
+    tapahtumat = tapahtumat or []
 
-with st.container(border=True):
-    st.subheader("Salkun tuotto")
-    tuoton_kuvat, virhe_tuotto = _turvallinen_haku(tietokanta.get_snapshots)
-    if virhe_tuotto:
-        st.info(virhe_tuotto)
-    else:
-        sarja = _tuottosarja(tuoton_kuvat or [])
-        if sarja.empty:
-            st.caption(
-                "Ei vielä tilannekuvia. Tilannekuva syntyy, kun ajat "
-                "Tarkista omistukset."
-            )
-        else:
-            viimeisin = sarja.iloc[-1]
-            luvut = st.columns(3)
-            luvut[0].metric(
-                "Salkku",
-                _muotoile_tuotto(viimeisin["salkku_pct"]),
-                help="Koko salkun (käteinen + osakkeet) tuotto lähtöpisteestä.",
-            )
-            luvut[1].metric(
-                BENCHMARK_SYMBOL,
-                _muotoile_tuotto(viimeisin["vertailu_pct"]),
-                help="Vertailuindeksin tuotto samalta ajalta.",
-            )
-            luvut[2].metric(
-                f"Ero {BENCHMARK_SYMBOL}:hyn",
-                _muotoile_tuotto(viimeisin["ero_pct"], "%-yks"),
-                help="Salkun tuotto miinus vertailuindeksin tuotto.",
-            )
-            st.caption(
-                f"Lähtöpiste {_suomi_pvm(sarja.iloc[0]['pvm'])} · viimeisin "
-                f"tilannekuva {_suomi_pvm(viimeisin['pvm'])} · {len(sarja)} "
-                "mittauspäivää. Tilannekuva syntyy vain Tarkista omistukset -ajossa."
-            )
-            if len(sarja) >= 2:
-                st.altair_chart(_tuottokaavio(sarja, BENCHMARK_SYMBOL), width="stretch")
-            else:
-                st.caption(
-                    "Graafi piirtyy, kun tilannekuvia on vähintään kahdelta päivältä."
-                )
+    # Pisimmat rivit (Tila ja tapahtumat) saavat hieman leveamman paneelin.
+    sarakkeet = st.columns([0.95, 1.0, 0.75, 1.3, 1.3])
 
-st.divider()
-st.subheader("Valitun ajon tulokset")
+    with sarakkeet[0], st.container(border=True, height=PANEELIN_KORKEUS):
+        st.markdown(f"**{a1_otsikko}**")
+        _nayta_taulukko(ehdokas_df, virhe_ehdokkaat, a1_tyhja, a1_tiivis)
 
-ajot, virhe_ajot = _turvallinen_haku(tietokanta.get_recent_runs, limit=20)
-
-if virhe_ajot:
-    st.info(virhe_ajot)
-elif not ajot:
-    st.caption("Ei ajoja vielä.")
-else:
-    valittu_ajo = st.selectbox(
-        "Valitse ajo",
-        options=ajot,
-        format_func=lambda ajo: (
-            f"{ajo['run_id']} | {ajo['run_type']} | {ajo['started_at']} | "
-            f"{ajo['status']}"
-        ),
-    )
-    run_id = valittu_ajo["run_id"]
-
-    alarivi = st.columns([1, 1, 1.4])
-
-    with alarivi[0], st.container(border=True):
-        # Tarkistusajossa score ja rank ovat aina NULL ja "jatkoon" aina
-        # Kylla, joten sarakkeet valitaan ajotyypin mukaan eika sen mukaan
-        # sattuvatko ne olemaan tyhjia.
-        tarkistusajo = valittu_ajo["run_type"] == "tarkistus"
-        st.markdown(
-            "**Agentti 1 – tarkistettavat positiot**"
-            if tarkistusajo
-            else "**Agentti 1 – ehdokkaat**"
-        )
-        ehdokkaat, virhe = _turvallinen_haku(
-            tietokanta.get_candidates, run_id, advanced_only=False
-        )
-        if virhe:
-            st.info(virhe)
-        elif not ehdokkaat:
-            st.caption(
-                "Ei tarkistettavia positioita tällä ajolla."
-                if tarkistusajo
-                else "Ei ehdokkaita tällä ajolla."
-            )
-        else:
-            if tarkistusajo:
-                df = pd.DataFrame(ehdokkaat)[["symbol", "source", "reason"]]
-                df = df.rename(
-                    columns={
-                        "symbol": "Symboli",
-                        "source": "Lähde",
-                        "reason": "Peruste",
-                    }
-                )
-            else:
-                df = pd.DataFrame(ehdokkaat)[
-                    ["symbol", "source", "score", "rank", "advanced"]
-                ]
-                df["advanced"] = df["advanced"].apply(lambda a: "Kyllä" if a else "Ei")
-                df = df.rename(
-                    columns={
-                        "symbol": "Symboli",
-                        "source": "Lähde",
-                        "score": "Pisteet",
-                        "rank": "Sijoitus",
-                        "advanced": "Jatkoon",
-                    }
-                )
-            st.dataframe(_tyhjat_viivoiksi(df), hide_index=True, width="stretch")
-
-    with alarivi[1], st.container(border=True):
+    with sarakkeet[1], st.container(border=True, height=PANEELIN_KORKEUS):
         st.markdown("**Agentti 2 – pisteytykset**")
-        pisteytykset, virhe = _turvallinen_haku(tietokanta.get_scores, run_id)
-        if virhe:
-            st.info(virhe)
-        elif not pisteytykset:
-            st.caption("Ei pisteytyksiä tällä ajolla.")
-        else:
-            df = pd.DataFrame(pisteytykset)[
-                [
-                    "symbol",
-                    "risk_reward_score",
-                    "price",
-                    "stop_loss",
-                    "stop_source",
-                    "target_price",
-                    "rr_ratio",
-                ]
-            ]
-            df = df.rename(
-                columns={
-                    "symbol": "Symboli",
-                    "risk_reward_score": "RR-pisteet",
-                    "price": "Hinta",
-                    "stop_loss": "Stop",
-                    "stop_source": "Stop-peruste",
-                    "target_price": "52 vk huippu",
-                    "rr_ratio": "RR-suhde",
-                }
-            )
-            st.dataframe(
-                _tyhjat_viivoiksi(df),
-                hide_index=True,
-                width="stretch",
-                column_config=_RR_PISTEET_SARAKE,
-            )
-
+        _nayta_taulukko(
+            pisteytys_df,
+            virhe_pisteytykset,
+            "Ei pisteytyksiä tällä ajolla.",
+            _TIIVIIT_SARAKKEET["pisteytykset"],
+            _RR_PISTEET_SARAKE,
+        )
         # Osio nakyy vain, kun ajo ohitti symboleja: tyhja otsikko olisi kohinaa.
-        ohitukset, virhe_ohitukset = _turvallinen_haku(tietokanta.get_skips, run_id)
         if virhe_ohitukset:
             st.info(virhe_ohitukset)
-        elif ohitukset:
+        elif ohitus_df is not None:
             st.markdown("**Ohitetut**")
-            df = pd.DataFrame(ohitukset)[["symbol", "stage", "reason"]]
-            df = df.rename(
-                columns={
-                    "symbol": "Symboli",
-                    "stage": "Vaihe",
-                    "reason": "Syy",
-                }
-            )
-            st.dataframe(_tyhjat_viivoiksi(df), hide_index=True, width="stretch")
+            _nayta_taulukko(ohitus_df, None, "", _TIIVIIT_SARAKKEET["ohitetut"])
 
-    with alarivi[2], st.container(border=True):
-        st.markdown("**Agentti 3 – päätökset ja salkun tilanne**")
-        paatokset, virhe = _turvallinen_haku(tietokanta.get_decisions, run_id)
-        if virhe:
-            st.info(virhe)
-        elif not paatokset:
-            st.caption("Ei päätöksiä tällä ajolla.")
+    with sarakkeet[2], st.container(border=True, height=PANEELIN_KORKEUS):
+        st.markdown("**Agentti 3 – päätökset**")
+        _nayta_taulukko(
+            paatos_df,
+            virhe_paatokset,
+            "Ei päätöksiä tällä ajolla.",
+            _TIIVIIT_SARAKKEET["paatokset"],
+        )
+
+    with sarakkeet[3], st.container(border=True, height=PANEELIN_KORKEUS):
+        st.markdown("**Parhaat pisteet nyt**")
+        _nayta_taulukko(
+            parhaat_df,
+            virhe_parhaat,
+            "Ei pisteytyksiä viimeisen 30 päivän ajalta.",
+            _TIIVIIT_SARAKKEET["parhaat"],
+            _TIIVIS_PISTESARAKE,
+        )
+        if parhaat_df is not None:
+            st.caption(parhaat_teksti)
+
+    with sarakkeet[4], st.container(border=True, height=PANEELIN_KORKEUS):
+        st.markdown("**Tapahtumat**")
+        if virhe_tapahtumat:
+            st.info(virhe_tapahtumat)
+            tapahtumataulukko = None
         else:
-            df = pd.DataFrame(paatokset)[["symbol", "decision", "rationale"]]
-            df = df.rename(
-                columns={
-                    "symbol": "Symboli",
-                    "decision": "Päätös",
-                    "rationale": "Perustelu",
-                }
+            valittu_kuukausi = st.selectbox(
+                "Kuukausi",
+                options=_kuukaudet(tapahtumat, date.today()),
+                format_func=_kuukauden_nimi,
+                key="tapahtumat_kuukausi",
             )
-            st.dataframe(_tyhjat_viivoiksi(df), hide_index=True, width="stretch")
-
-        st.divider()
-        kateinen, virhe_kateinen = _turvallinen_haku(tietokanta.get_cash)
-        if virhe_kateinen:
-            st.info(virhe_kateinen)
-        else:
-            st.metric("Käteinen", f"{kateinen:,.2f} USD".replace(",", " "))
-
-        tilannekuvat, virhe_tilannekuvat = _turvallinen_haku(tietokanta.get_snapshots)
-        if not virhe_tilannekuvat and tilannekuvat:
-            viimeisin = tilannekuvat[-1]
-            st.caption(
-                f"Viimeisin tilannekuva ({viimeisin['snapshot_date']}): "
-                f"salkku {viimeisin['total_value']:,.2f} USD".replace(",", " ")
+            tapahtumataulukko = _tapahtumataulukko(tapahtumat, valittu_kuukausi)
+            if not tapahtumataulukko.empty:
+                st.caption(_kuukauden_yhteenveto(tapahtumat, valittu_kuukausi))
+            # Kapeaan paneeliin paiva ja kuukausi, koko aika on koko taulukossa.
+            tiivis_tapahtumat = tapahtumataulukko.assign(
+                Aika=tapahtumataulukko["Aika"].map(_lyhyt_paiva)
+            )
+            _nayta_taulukko(
+                tiivis_tapahtumat,
+                None,
+                "Ei osto- tai myyntitapahtumia tässä kuussa.",
+                _TIIVIIT_SARAKKEET["tapahtumat"],
+                _TAPAHTUMIEN_LUKUSARAKKEET,
             )
 
-st.divider()
-st.subheader("Tapahtumat")
-
-tapahtumat, virhe_tapahtumat = _turvallinen_haku(tietokanta.get_transactions)
-if virhe_tapahtumat:
-    st.info(virhe_tapahtumat)
-else:
-    tapahtumat = tapahtumat or []
-    valittu_kuukausi = st.columns([1, 3])[0].selectbox(
-        "Kuukausi",
-        options=_kuukaudet(tapahtumat, date.today()),
-        format_func=_kuukauden_nimi,
-        key="tapahtumat_kuukausi",
-    )
-    taulukko = _tapahtumataulukko(tapahtumat, valittu_kuukausi)
-    if taulukko.empty:
-        st.caption("Ei osto- tai myyntitapahtumia tässä kuussa.")
-    else:
-        st.caption(_kuukauden_yhteenveto(tapahtumat, valittu_kuukausi))
-        st.dataframe(
-            taulukko,
-            hide_index=True,
-            width="stretch",
-            column_config=_TAPAHTUMIEN_LUKUSARAKKEET,
+    with st.expander("Näytä kaikki tiedot"):
+        a1_valilehti, a2_valilehti, a3_valilehti, pp_valilehti, tap_valilehti = st.tabs(
+            ["Agentti 1", "Agentti 2", "Agentti 3", "Parhaat pisteet", "Tapahtumat"]
         )
-
-if klik_tarkistus or klik_normaali:
-    ajotyyppi = "tarkistus" if klik_tarkistus else "normaali"
-    st.session_state["ajo_kaynnissa"] = True
-    paluukoodi = None
-    try:
-        paluukoodi = _aja_orkestroija(ajotyyppi, loki_paikka)
-    except Exception as virhe:
-        # Esim. Popen heittaa jos venv puuttuu - virhe nakyy, sivu ei kaadu.
-        loki_paikka.exception(virhe)
-    finally:
-        # Muuten poikkeus jattaisi napit pysyvasti pois kaytosta.
-        st.session_state["ajo_kaynnissa"] = False
-
-    # Paluukoodit 2 ja 3 ovat kieltaytymisia, eivat kaatumisia, joten ne
-    # naytetaan neutraalisti. tila_paikka on loki_paikan alla, jottei loki
-    # katoa kun tila kirjoitetaan.
-    if paluukoodi == 2:
-        tila_paikka.info(
-            "Markkinadata ei ollut vielä valmis - mitään ei kirjattu. "
-            "Yritä uudestaan aamulla."
-        )
-    elif paluukoodi == 3:
-        tila_paikka.info(
-            "Toinen ajo on jo käynnissä (esim. ajastettu ajo) - mitään ei "
-            "kirjattu. Odota, että se valmistuu, ja yritä sitten uudelleen."
-        )
-    elif paluukoodi is not None and paluukoodi != 0:
-        tila_paikka.error(
-            f"Ajo epäonnistui (paluukoodi {paluukoodi}). Katso loki ylla."
-        )
-
-    # Rerun vain onnistuneen ajon jalkeen: se pyyhkisi juuri piirretyn lokin
-    # ja tilailmoituksen, jotka epaonnistumisen/kieltaytymisen jalkeen
-    # pitaa jaada nakyviin.
-    if paluukoodi == 0:
-        st.rerun()
+        with a1_valilehti:
+            _nayta_taulukko(ehdokas_df, virhe_ehdokkaat, a1_tyhja)
+        with a2_valilehti:
+            _nayta_taulukko(
+                pisteytys_df,
+                virhe_pisteytykset,
+                "Ei pisteytyksiä tällä ajolla.",
+                column_config=_RR_PISTEET_SARAKE,
+            )
+            if ohitus_df is not None:
+                st.markdown("**Ohitetut**")
+                _nayta_taulukko(ohitus_df, None, "")
+        with a3_valilehti:
+            _nayta_taulukko(paatos_df, virhe_paatokset, "Ei päätöksiä tällä ajolla.")
+        with pp_valilehti:
+            _nayta_taulukko(
+                parhaat_df,
+                virhe_parhaat,
+                "Ei pisteytyksiä viimeisen 30 päivän ajalta.",
+                column_config=_RR_PISTEET_SARAKE,
+            )
+            if parhaat_df is not None:
+                st.caption(parhaat_teksti)
+        with tap_valilehti:
+            _nayta_taulukko(
+                tapahtumataulukko,
+                virhe_tapahtumat,
+                "Ei osto- tai myyntitapahtumia tässä kuussa.",
+                column_config=_TAPAHTUMIEN_LUKUSARAKKEET,
+            )
