@@ -50,6 +50,10 @@ def _lataa_funktiot(*nimet):
     _muotoile_tuotto,
     _tuottosarja,
     _tuottokaavio,
+    _erotusalue,
+    _loppupisteet,
+    _kauppamerkit,
+    _jakson_kuvat,
     _tarkistus_vanhentunut,
     _suomi_aika,
     _kuukauden_nimi,
@@ -72,6 +76,10 @@ def _lataa_funktiot(*nimet):
     "_muotoile_tuotto",
     "_tuottosarja",
     "_tuottokaavio",
+    "_erotusalue",
+    "_loppupisteet",
+    "_kauppamerkit",
+    "_jakson_kuvat",
     "_tarkistus_vanhentunut",
     "_suomi_aika",
     "_kuukauden_nimi",
@@ -724,3 +732,120 @@ def test_kapeiden_paneelien_sarakkeet_loytyvat_koko_taulukoista():
     assert set(tiiviit) == set(koko)
     for nimi, sarakkeet in tiiviit.items():
         assert set(sarakkeet) <= set(koko[nimi].columns), nimi
+
+
+# --- Tuottokaavion varjostus ja loppuarvot ---
+
+
+def _sarja(*rivit):
+    return pd.DataFrame(
+        [
+            {"pvm": pvm, "salkku_pct": s, "vertailu_pct": v, "ero_pct": s - v}
+            for pvm, s, v in rivit
+        ]
+    )
+
+
+def test_erotusalue_johtajan_vaihtuessa_lisaa_leikkauspisteen():
+    alue = _erotusalue(_sarja(("2026-09-07", 1.0, 0.0), ("2026-09-09", -1.0, 0.0)))
+
+    assert list(alue["aika"]) == [
+        "2026-09-07T00:00:00Z",
+        "2026-09-08T00:00:00Z",
+        "2026-09-08T00:00:00Z",
+        "2026-09-09T00:00:00Z",
+    ]
+    assert list(alue["salkku_edella"]) == [True, True, False, False]
+    assert list(alue["osa"]) == [0, 0, 1, 1]
+    assert alue.iloc[1]["ylempi"] == pytest.approx(0.0)
+    assert alue.iloc[3]["alempi"] == pytest.approx(-1.0)
+
+
+def test_erotusalue_lahtopiste_kuuluu_ensimmaiseen_johtajaan():
+    alue = _erotusalue(_sarja(("2026-09-07", 0.0, 0.0), ("2026-09-08", -0.5, 0.2)))
+
+    assert list(alue["salkku_edella"]) == [False, False]
+    assert list(alue["osa"]) == [0, 0]
+
+
+def test_erotusalue_ohittaa_paivat_ilman_vertailua():
+    sarja = _sarja(("2026-09-07", 0.0, 0.0), ("2026-09-08", 1.0, 0.5))
+    sarja.loc[1, "vertailu_pct"] = None
+
+    assert len(_erotusalue(sarja)) == 1
+
+
+def test_loppupisteet_tekstit_ja_eri_korkeudet():
+    loput = _loppupisteet(
+        _sarja(("2026-09-07", 0.0, 0.0), ("2026-12-29", -2.91, -4.10)), "SPY"
+    )
+
+    assert list(loput["teksti"]) == ["Salkku -2.91 %", "SPY -4.10 %"]
+    assert loput.iloc[0]["y"] == pytest.approx(-2.91)
+
+
+def test_loppupisteet_lahekkaiset_arvot_siirretaan_erilleen():
+    loput = _loppupisteet(
+        _sarja(
+            ("2026-09-07", 0.0, 0.0),
+            ("2026-09-08", -10.0, -10.0),
+            ("2026-09-09", -5.0, -5.1),
+        ),
+        "SPY",
+    )
+
+    erotus = loput.iloc[0]["y"] - loput.iloc[1]["y"]
+    assert erotus == pytest.approx(0.8)
+
+
+# --- Kauppamerkit ja aikavali ---
+
+
+def _kauppa(aika, symboli, laji, tulos=None):
+    return {"time": aika, "symbol": symboli, "kind": laji, "pnl_pct": tulos}
+
+
+def test_kauppamerkit_ryhmitellaan_mittauspaivalle():
+    sarja = _sarja(
+        ("2026-11-03", 0.0, 0.0), ("2026-11-06", 1.5, 0.5), ("2026-11-10", 2.0, 1.0)
+    )
+    merkit = _kauppamerkit(
+        [
+            _kauppa("2026-11-06T14:03:28", "PG", "osto"),
+            _kauppa("2026-11-07T10:12:00", "SIBN", "osto"),
+            _kauppa("2026-11-10T10:05:00", "FITB", "myynti", 0.6713),
+            _kauppa("2026-11-01T10:00:00", "VANHA", "osto"),
+        ],
+        sarja,
+    )
+
+    assert list(merkit["pvm"]) == ["2026-11-06", "2026-11-10"]
+    assert list(merkit["laji"]) == ["Osto", "Myynti"]
+    assert list(merkit["kuvaus"]) == ["PG, SIBN", "FITB +0.67 %"]
+    assert list(merkit["y"]) == [1.5, 2.0]
+    assert merkit.iloc[0]["paiva"] == "6.11.2026"
+
+
+def test_kauppamerkit_tyhja_ilman_kauppoja():
+    sarja = _sarja(("2026-11-03", 0.0, 0.0), ("2026-11-06", 1.5, 0.5))
+
+    assert _kauppamerkit([], sarja).empty
+
+
+def test_tuottokaavio_kauppamerkit_mukana_speksissa():
+    sarja = _sarja(("2026-11-03", 0.0, 0.0), ("2026-11-06", 1.5, 0.5))
+    speksi = _tuottokaavio(
+        sarja, "SPY", [_kauppa("2026-11-06T14:03:28", "PG", "osto")]
+    ).to_dict()
+
+    teksti = json.dumps(speksi, ensure_ascii=False)
+    assert "triangle-up" in teksti
+    assert "Osakkeet" in teksti
+
+
+def test_jakson_kuvat_rajaa_paivat():
+    kuvat = [{"snapshot_date": p} for p in ("2026-09-07", "2026-11-29", "2026-12-29")]
+
+    assert _jakson_kuvat(kuvat, None, date(2026, 12, 29)) == kuvat
+    assert _jakson_kuvat(kuvat, 30, date(2026, 12, 29)) == kuvat[1:]
+    assert _jakson_kuvat(kuvat, 91, date(2026, 12, 29)) == kuvat[1:]

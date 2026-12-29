@@ -88,7 +88,9 @@ auki — koneelle ei jää mitään taustalle pyörimään.
 
 Näkymässä on kaksi sivua, joita vaihdetaan nuolinapeilla. Pääsivulla ovat ajonapit,
 salkun tuotto ja omistukset. Toisella sivulla ovat valitun ajon agenttien tulokset,
-parhaat pisteet ja kuukauden tapahtumat.
+parhaat pisteet ja kuukauden tapahtumat. Tuottokaavio näyttää salkun ja SPY:n välisen
+eron, osto- ja myyntipäivät ja halutessa vain viimeisen kuukauden tai kolmen kuukauden
+jakson.
 
 Pelkkä ajo ilman käyttöliittymää:
 

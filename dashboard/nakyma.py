@@ -1,4 +1,4 @@
-"""Streamlit-nakyma (versio 3.0): kaksi sivua, joita vaihdetaan nuolinapeilla.
+"""Streamlit-nakyma (versio 3.1): kaksi sivua, joita vaihdetaan nuolinapeilla.
 
 Sivu 1 (Salkku) on paasivu: hallinta eli ajonapit, salkun tuotto SPY:hyn
 verrattuna ja omistukset. Sivu 2 (Agentit): valitun ajon Agentit 1-3, parhaat
@@ -39,11 +39,12 @@ from core.asetukset import (  # noqa: E402
 
 # Nakyman versio. Mallin versio (MODEL_VERSION) on eri asia: se vaihtuu vain,
 # kun osto- tai myyntisaannot muuttuvat.
-NAKYMAN_VERSIO = "3.0"
+NAKYMAN_VERSIO = "3.1"
 
 st.set_page_config(page_title="Sijoitusanalysaattori", layout="wide")
-st.title("Sijoitusanalysaattori")
-st.caption(f"Versio {NAKYMAN_VERSIO} · malli {MODEL_VERSION}")
+# Streamlitin oletus jattaa sivun ylaosaan 6rem tyhjaa. 4rem riittaa, jotta
+# sisalto ei mene oikean ylakulman tyokalupalkin alle.
+st.html("<style>[data-testid='stMainBlockContainer'] {padding-top: 4rem;}</style>")
 
 # Pisteytys on 0,1 tarkkuudella - ilman muotoilua 7,3 voisi nakya vaarin.
 _RR_PISTEET_SARAKE = {"RR-pisteet": st.column_config.NumberColumn(format="%.1f")}
@@ -70,12 +71,15 @@ _TIIVIS_PISTESARAKE = {
     "RR-pisteet": st.column_config.NumberColumn("Pisteet", format="%.1f")
 }
 
+# Tuottokaavion aikavalit (paivia taaksepain); None = koko historia.
+_AIKAVALIT = {"1 kk": 30, "3 kk": 91, "Kaikki": None}
+
 # Sivut nuolinapeilla vaihdettavassa jarjestyksessa; ensimmainen on paasivu.
 SIVUT = ("Salkku", "Agentit")
 
 # Rinnakkaisten paneelien yhteinen korkeus (px), jotta paneelit ovat tasan.
 # Pidempi sisalto vierittyy paneelin sisalla.
-PANEELIN_KORKEUS = 560
+PANEELIN_KORKEUS = 580
 
 # Kapeissa paneeleissa naytettavat sarakkeet. Koko taulukot ovat avattavissa
 # osioissa.
@@ -496,8 +500,169 @@ def _tuottosarja(tilannekuvat: list[dict]) -> pd.DataFrame:
     return pd.DataFrame(rivit, columns=sarakkeet)
 
 
-def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
+def _erotusalue(sarja: pd.DataFrame) -> pd.DataFrame:
+    """Salkun ja vertailuindeksin välinen alue varjostusta varten.
+
+    Alue saa sen sarjan värin, joka on edellä. Kun johtaja vaihtuu kahden
+    mittauspäivän välissä, leikkauspiste interpoloidaan ja alue katkaistaan
+    siihen (sarake osa), jotta väri vaihtuu oikeassa kohdassa. Ajat ovat
+    UTC-merkkijonoja kuten viivojen päivämäärät.
+    """
+    sarakkeet = ["aika", "ylempi", "alempi", "salkku_edella", "osa"]
+    data = sarja.dropna(subset=["vertailu_pct"])
+    rivit: list[dict] = []
+    osa = 0
+    johtaja = None  # True = salkku edellä; None kunnes ensimmäinen ero ei ole nolla
+    edellinen = None
+    for pvm, salkku, vertailu in zip(
+        data["pvm"], data["salkku_pct"], data["vertailu_pct"]
+    ):
+        aika = pd.Timestamp(pvm)
+        ero = salkku - vertailu
+        uusi = None if ero == 0 else ero > 0
+        if uusi is not None and johtaja is not None and uusi != johtaja:
+            e_aika, e_vertailu, e_ero = edellinen
+            if e_ero == 0:
+                leikkaus_aika, leikkaus = e_aika, e_vertailu
+            else:
+                osuus = e_ero / (e_ero - ero)
+                leikkaus_aika = e_aika + (aika - e_aika) * osuus
+                leikkaus = e_vertailu + (vertailu - e_vertailu) * osuus
+                rivit.append(
+                    {
+                        "aika": leikkaus_aika,
+                        "ylempi": leikkaus,
+                        "alempi": leikkaus,
+                        "salkku_edella": johtaja,
+                        "osa": osa,
+                    }
+                )
+            osa += 1
+            rivit.append(
+                {
+                    "aika": leikkaus_aika,
+                    "ylempi": leikkaus,
+                    "alempi": leikkaus,
+                    "salkku_edella": uusi,
+                    "osa": osa,
+                }
+            )
+        if uusi is not None and johtaja is None:
+            # Alun nollaerot (lähtöpiste) kuuluvat ensimmäiseen johtajaan.
+            for rivi in rivit:
+                rivi["salkku_edella"] = uusi
+        if uusi is not None:
+            johtaja = uusi
+        rivit.append(
+            {
+                "aika": aika,
+                "ylempi": max(salkku, vertailu),
+                "alempi": min(salkku, vertailu),
+                "salkku_edella": True if johtaja is None else johtaja,
+                "osa": osa,
+            }
+        )
+        edellinen = (aika, vertailu, ero)
+
+    alue = pd.DataFrame(rivit, columns=sarakkeet)
+    alue["aika"] = pd.to_datetime(alue["aika"]).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return alue
+
+
+def _loppupisteet(sarja: pd.DataFrame, vertailu_nimi: str) -> pd.DataFrame:
+    """Viimeisimmät arvot viivojen päähän: nimi ja tuotto.
+
+    Jos arvot ovat lähempänä kuin 8 % pystyakselin vaihteluvälistä, tekstit
+    siirretään erilleen, jotta ne eivät mene päällekkäin.
+    """
+    sarakkeet = ["pvm", "y", "teksti", "sarja"]
+    rivit = []
+    for sarake, nimi in (("salkku_pct", "Salkku"), ("vertailu_pct", vertailu_nimi)):
+        arvot = sarja.dropna(subset=[sarake])
+        if not arvot.empty:
+            viimeinen = arvot.iloc[-1]
+            rivit.append(
+                {
+                    "pvm": viimeinen["pvm"],
+                    "y": viimeinen[sarake],
+                    "teksti": f"{nimi} {_muotoile_tuotto(viimeinen[sarake])}",
+                    "sarja": nimi,
+                }
+            )
+    loput = pd.DataFrame(rivit, columns=sarakkeet)
+    if len(loput) == 2:
+        kaikki = pd.concat([sarja["salkku_pct"], sarja["vertailu_pct"]]).dropna()
+        vali = max(kaikki.max(), 0) - min(kaikki.min(), 0)
+        rako = 0.08 * vali
+        ylempi, alempi = loput["y"].idxmax(), loput["y"].idxmin()
+        if ylempi != alempi and loput.at[ylempi, "y"] - loput.at[alempi, "y"] < rako:
+            keski = (loput.at[ylempi, "y"] + loput.at[alempi, "y"]) / 2
+            loput.at[ylempi, "y"] = keski + rako / 2
+            loput.at[alempi, "y"] = keski - rako / 2
+    return loput
+
+
+def _jakson_kuvat(
+    tilannekuvat: list[dict], paivia: int | None, tanaan: date
+) -> list[dict]:
+    """Rajaa tilannekuvat viimeisten päivien jaksolle; None palauttaa kaikki.
+
+    _tuottosarja() laskee tuoton jakson ensimmäisestä vertailukurssillisesta
+    tilannekuvasta, joten rajattu jakso alkaa nollasta.
+    """
+    if paivia is None:
+        return tilannekuvat
+    alku = date.fromordinal(tanaan.toordinal() - paivia).isoformat()
+    return [kuva for kuva in tilannekuvat if kuva["snapshot_date"] >= alku]
+
+
+def _kauppamerkit(tapahtumat: list[dict], sarja: pd.DataFrame) -> pd.DataFrame:
+    """Osto- ja myyntimerkit salkun viivalle, yksi merkki päivää ja lajia kohden.
+
+    Merkki osuu viimeisimpään mittauspäivään kaupan päivänä tai sitä ennen,
+    koska tilannekuva ei synny joka päivä. Jakson alkua vanhemmat kaupat
+    jätetään pois. Myynnin kuvauksessa on mukana toteutunut tulos.
+    """
+    sarakkeet = ["pvm", "paiva", "y", "laji", "kuvaus"]
+    if sarja.empty or not tapahtumat:
+        return pd.DataFrame(columns=sarakkeet)
+    paivat = list(sarja["pvm"])
+    salkun_tuotto = dict(zip(sarja["pvm"], sarja["salkku_pct"]))
+    ryhmat: dict[tuple[str, str], list[str]] = {}
+    for tapahtuma in tapahtumat:
+        aiemmat = [pvm for pvm in paivat if pvm <= tapahtuma["time"][:10]]
+        if not aiemmat:
+            continue
+        laji = "Myynti" if tapahtuma["kind"] == "myynti" else "Osto"
+        kuvaus = tapahtuma["symbol"]
+        if laji == "Myynti":
+            kuvaus += f" {_muotoile_tuotto(tapahtuma['pnl_pct'])}"
+        ryhmat.setdefault((aiemmat[-1], laji), []).append(kuvaus)
+    rivit = [
+        {
+            "pvm": pvm,
+            "paiva": _suomi_pvm(pvm),
+            "y": salkun_tuotto[pvm],
+            "laji": laji,
+            "kuvaus": ", ".join(sorted(kuvaukset)),
+        }
+        for (pvm, laji), kuvaukset in sorted(ryhmat.items())
+    ]
+    return pd.DataFrame(rivit, columns=sarakkeet)
+
+
+def _tuottokaavio(
+    sarja: pd.DataFrame,
+    vertailu_nimi: str,
+    tapahtumat: list[dict] | None = None,
+    y_otsikko: str = "Tuotto aloituksesta (%)",
+) -> alt.LayerChart:
     """Piirtää salkun ja vertailuindeksin tuoton viivoina samalle akselille.
+
+    Viivojen väli varjostetaan edellä olevan sarjan värillä, ja viimeisimmät
+    arvot näkyvät viivojen päässä selitteen sijaan. Mittauspisteet ja
+    tooltip näkyvät, kun hiiri on kaavion päällä. Kaupat näkyvät salkun
+    viivalla kolmioina (osto ylös, myynti alas).
 
     Värit on tarkistettu värisokeus- ja kontrastitarkistimella sekä vaaleaa
     (#ffffff) että tummaa (#0e1117) Streamlit-taustaa vasten, joten samat
@@ -505,7 +670,12 @@ def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
     """
     salkku_vari = "#2a78d6"
     vertailu_vari = "#d95926"
+    osto_vari = "#2f9e5f"
+    myynti_vari = "#c8475a"
     apuviivan_vari = "#898781"
+    varit = alt.Scale(
+        domain=["Salkku", vertailu_nimi], range=[salkku_vari, vertailu_vari]
+    )
 
     pitka = sarja.melt(
         id_vars=["pvm"],
@@ -527,24 +697,46 @@ def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
         "pvm:T",
         title=None,
         scale=alt.Scale(type="utc"),
-        axis=alt.Axis(format="%-d.%-m.", labelAngle=0, grid=False),
+        axis=alt.Axis(format="%-d.%-m.", labelAngle=0, grid=False, tickCount=8),
     )
+    # Kiinteat varit eika varikoodaus: kerrokset jakavat varimittakaavan, ja
+    # toinen koodaus sotkisi viivojen varit.
+    erotus = _erotusalue(sarja)
+    alueet = [
+        alt.Chart(erotus[erotus["salkku_edella"] == edella])
+        .mark_area(color=vari, opacity=0.15)
+        .encode(
+            x=alt.X("aika:T", scale=alt.Scale(type="utc")),
+            y="ylempi:Q",
+            y2="alempi:Q",
+            detail="osa:N",
+        )
+        for edella, vari in ((True, salkku_vari), (False, vertailu_vari))
+    ]
+    merkit = _kauppamerkit(tapahtumat or [], sarja)
+    kaupat = [
+        alt.Chart(merkit[merkit["laji"] == laji])
+        .mark_point(shape=muoto, filled=True, size=120, color=vari, opacity=1)
+        .encode(
+            x=x,
+            y="y:Q",
+            tooltip=[
+                alt.Tooltip("paiva:N", title="Päivä"),
+                alt.Tooltip("laji:N", title="Kauppa"),
+                alt.Tooltip("kuvaus:N", title="Osakkeet"),
+            ],
+        )
+        for laji, muoto, vari in (
+            ("Osto", "triangle-up", osto_vari),
+            ("Myynti", "triangle-down", myynti_vari),
+        )
+    ]
     pohja = alt.Chart(pitka).encode(
         x=x,
-        y=alt.Y(
-            "tuotto:Q", title="Tuotto aloituksesta (%)", axis=alt.Axis(format=".1f")
-        ),
-        color=alt.Color(
-            "sarja:N",
-            title=None,
-            scale=alt.Scale(
-                domain=["Salkku", vertailu_nimi], range=[salkku_vari, vertailu_vari]
-            ),
-            legend=alt.Legend(orient="top", symbolType="stroke"),
-        ),
+        y=alt.Y("tuotto:Q", title=y_otsikko, axis=alt.Axis(format=".1~f")),
+        color=alt.Color("sarja:N", title=None, scale=varit, legend=None),
     )
     viivat = pohja.mark_line(strokeWidth=2, strokeCap="round", strokeJoin="round")
-    pisteet = pohja.mark_point(filled=True, size=50, opacity=1)
     nollaviiva = (
         alt.Chart()
         .mark_rule(color=apuviivan_vari, strokeWidth=1)
@@ -553,6 +745,19 @@ def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
 
     valinta = alt.selection_point(
         nearest=True, on="pointerover", fields=["pvm"], empty=False
+    )
+    pisteet = pohja.mark_point(filled=True, size=60).encode(
+        opacity=alt.when(valinta).then(alt.value(1)).otherwise(alt.value(0))
+    )
+    loppuarvot = (
+        alt.Chart(_loppupisteet(sarja, vertailu_nimi))
+        .mark_text(align="left", dx=8, fontSize=12, fontWeight="bold")
+        .encode(
+            x=x,
+            y="y:Q",
+            text="teksti:N",
+            color=alt.Color("sarja:N", scale=varit, legend=None),
+        )
     )
     hiusviiva = (
         alt.Chart(levea)
@@ -569,7 +774,10 @@ def _tuottokaavio(sarja: pd.DataFrame, vertailu_nimi: str) -> alt.LayerChart:
         )
         .add_params(valinta)
     )
-    return alt.layer(nollaviiva, viivat, pisteet, hiusviiva).properties(height=300)
+    # Kauppamerkit viimeisina, jotta niiden tooltip voittaa hiusviivan.
+    return alt.layer(
+        *alueet, nollaviiva, viivat, pisteet, loppuarvot, hiusviiva, *kaupat
+    ).properties(height=300, padding={"left": 5, "top": 10, "right": 10, "bottom": 5})
 
 
 def _ajoikkuna_huomautus(nyt_et: datetime) -> str | None:
@@ -660,7 +868,6 @@ def _sivunvaihto(ajo_kaynnissa: bool) -> None:
         st.button(
             "◀",
             key="sivu_edellinen",
-            help="Edellinen näkymä",
             on_click=_vaihda_sivua,
             args=(-1,),
             disabled=ajo_kaynnissa,
@@ -669,14 +876,31 @@ def _sivunvaihto(ajo_kaynnissa: bool) -> None:
         st.button(
             "▶",
             key="sivu_seuraava",
-            help="Seuraava näkymä",
             on_click=_vaihda_sivua,
             args=(1,),
             disabled=ajo_kaynnissa,
         )
 
 
-# Vanhentumisvaroitus heti otsikon alla molemmilla sivuilla. Tietokantalukon
+avoimet_positiot, virhe_positiot = _turvallinen_haku(tietokanta.get_open_positions)
+omistetut_symbolit = (
+    {p["symbol"] for p in avoimet_positiot} if avoimet_positiot else set()
+)
+
+if "sivu" not in st.session_state:
+    st.session_state["sivu"] = 0
+# Napit pysyvat kaytettavissa, paitsi kun ajo on parhaillaan kaynnissa.
+ajo_kaynnissa = st.session_state.get("ajo_kaynnissa", False)
+
+# Ylareunaan tasattuna nuolinapit pysyvat samassa kohdassa molemmilla sivuilla.
+otsikko, yla_keski, yla_oikea = st.columns([1.25, 2.4, 1], vertical_alignment="top")
+with otsikko:
+    st.subheader("Sijoitusanalysaattori", anchor=False)
+    st.caption(f"Versio {NAKYMAN_VERSIO} · malli {MODEL_VERSION}")
+with yla_oikea:
+    _sivunvaihto(ajo_kaynnissa)
+
+# Vanhentumisvaroitus otsikkorivin alla molemmilla sivuilla. Tietokantalukon
 # aikana (ajo kesken) varoitus jatetaan nayttamatta - ajo on silloin juuri
 # kaynnissa.
 viimeisin_tarkistus, virhe_tarkistus = _turvallinen_haku(
@@ -690,23 +914,10 @@ if not virhe_tarkistus:
     if _varoitus is not None:
         st.warning(_varoitus)
 
-avoimet_positiot, virhe_positiot = _turvallinen_haku(tietokanta.get_open_positions)
-omistetut_symbolit = (
-    {p["symbol"] for p in avoimet_positiot} if avoimet_positiot else set()
-)
-
-if "sivu" not in st.session_state:
-    st.session_state["sivu"] = 0
-# Napit pysyvat kaytettavissa, paitsi kun ajo on parhaillaan kaynnissa.
-ajo_kaynnissa = st.session_state.get("ajo_kaynnissa", False)
-
-yla_vasen, _, yla_oikea = st.columns([2.4, 1.6, 1], vertical_alignment="center")
-with yla_oikea:
-    _sivunvaihto(ajo_kaynnissa)
 
 if st.session_state["sivu"] == 0:
     # --- Sivu 1: hallinta, salkun tuotto ja omistukset ---
-    with yla_vasen, st.container(border=True):
+    with yla_keski, st.container(border=True):
         napit = st.columns(2)
         klik_tarkistus = napit[0].button(
             "Tarkista omistukset",
@@ -724,7 +935,7 @@ if st.session_state["sivu"] == 0:
         )
         _huomautus = _ajoikkuna_huomautus(datetime.now(ZoneInfo("America/New_York")))
         if _huomautus is not None:
-            st.info(_huomautus)
+            st.caption(_huomautus)
     # Ajon live-loki ja lopputulos nakyvat hallinnan alla koko leveydella.
     loki_paikka = st.empty()
     tila_paikka = st.empty()
@@ -776,9 +987,35 @@ if st.session_state["sivu"] == 0:
                     "syntyy vain Tarkista omistukset -ajossa."
                 )
                 if len(sarja) >= 2:
-                    st.altair_chart(
-                        _tuottokaavio(sarja, BENCHMARK_SYMBOL), width="stretch"
+                    # Valinnan voi painaa pois paalta, jolloin naytetaan kaikki.
+                    aikavali = (
+                        st.segmented_control(
+                            "Aikaväli",
+                            list(_AIKAVALIT),
+                            default="Kaikki",
+                            key="aikavali",
+                            label_visibility="collapsed",
+                        )
+                        or "Kaikki"
                     )
+                    jakso = _tuottosarja(
+                        _jakson_kuvat(tuoton_kuvat, _AIKAVALIT[aikavali], date.today())
+                    )
+                    tapahtumat, _ = _turvallinen_haku(tietokanta.get_transactions)
+                    if len(jakso) >= 2:
+                        st.altair_chart(
+                            _tuottokaavio(
+                                jakso,
+                                BENCHMARK_SYMBOL,
+                                tapahtumat or [],
+                                "Tuotto aloituksesta (%)"
+                                if aikavali == "Kaikki"
+                                else "Tuotto jakson alusta (%)",
+                            ),
+                            width="stretch",
+                        )
+                    else:
+                        st.caption("Valitulla jaksolla on alle kaksi mittauspäivää.")
                 else:
                     st.caption(
                         "Graafi piirtyy, kun tilannekuvia on vähintään kahdelta "
@@ -842,7 +1079,7 @@ else:
     # --- Sivu 2: valitun ajon agentit, parhaat pisteet ja tapahtumat ---
     ajot, virhe_ajot = _turvallinen_haku(tietokanta.get_recent_runs, limit=20)
     valittu_ajo = None
-    with yla_vasen:
+    with yla_keski:
         if virhe_ajot:
             st.info(virhe_ajot)
         elif not ajot:
